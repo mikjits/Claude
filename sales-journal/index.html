@@ -331,7 +331,8 @@ const PROMPTS = ['One small thing you’re grateful for, now or in the past.','A
 
 /* ================= state ================= */
 const KEY = 'momentum.v2';
-function defaults(){ return {profile:{name:''}, settings:{reviewDay:5, reviewTime:'16:00'}, years:[], quarters:[], someday:[], todo:[], days:{}, reviews:{weeks:{}, months:{}}, draft:null}; }
+const APP_VERSION = '1.1.0';
+function defaults(){ return {profile:{name:''}, settings:{reviewDay:5, reviewTime:'16:00', reminders:{on:false, daily:''}}, years:[], quarters:[], someday:[], todo:[], days:{}, reviews:{weeks:{}, months:{}}, draft:null}; }
 function load(){ try{ const r=localStorage.getItem(KEY); if(r){ const d=Object.assign(defaults(), JSON.parse(r)); d.settings=Object.assign(defaults().settings, d.settings||{}); return d; } }catch(e){} return defaults(); }
 let S = load();
 let saveTimer;
@@ -367,7 +368,7 @@ async function push(){
   if(pushing){ pushAgain=true; return; }
   pushing=true; setSync('syncing');
   try{ const {error}=await sb.from('journals').upsert({user_id:sbUser.id, data:S, updated_at:new Date().toISOString()});
-    if(error) setSync('error', error.message); else setSync('ok'); }
+    if(error) setSync('error', error.message); else { setSync('ok'); queueReminders(); } }
   catch(e){ setSync('error', 'Offline — will retry'); setTimeout(schedulePush, 15000); }
   finally{ pushing=false; }
   if(pushAgain){ pushAgain=false; push(); }
@@ -388,6 +389,109 @@ async function pull(){
     writeLocal(); setSync('ok'); if(!locked) render(true); else render(true);
   } else if(localT>remoteT){ push(); }
   else setSync('ok');
+}
+/* ================= reminders (web push) ================= */
+const PUSH_FN = SB_URL + '/functions/v1/push';
+let pushState = 'unknown', remT = null, versions = null;
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && /^https:|^http:\/\/(localhost|127\.0\.0\.1)/.test(location.href);
+async function refreshPushState(){
+  if(!pushSupported()){ pushState='unsupported'; return; }
+  try{ const reg=await navigator.serviceWorker.ready; const sub=await reg.pushManager.getSubscription(); pushState = sub ? 'on' : (Notification.permission==='denied' ? 'blocked' : 'off'); }
+  catch(e){ pushState='unsupported'; }
+}
+function b64ToBytes(b){ const pad='='.repeat((4-b.length%4)%4); const raw=atob((b+pad).replace(/-/g,'+').replace(/_/g,'/')); return Uint8Array.from(raw, c=>c.charCodeAt(0)); }
+async function enablePush(){
+  if(!sbUser){ toast('Sign in first to turn on reminders', true); return; }
+  if(!pushSupported()){ toast('This browser can’t show notifications', true); return; }
+  const perm = await Notification.requestPermission();
+  if(perm!=='granted'){ pushState = perm==='denied'?'blocked':'off'; render(true); toast('Notifications weren’t allowed', true); return; }
+  try{
+    const reg = await navigator.serviceWorker.ready;
+    const {publicKey} = await (await fetch(PUSH_FN, {headers:{apikey:SB_KEY}})).json();
+    const sub = await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:b64ToBytes(publicKey)});
+    const j = sub.toJSON();
+    const {error} = await sb.from('push_subscriptions').upsert({user_id:sbUser.id, endpoint:j.endpoint, p256dh:j.keys.p256dh, auth:j.keys.auth}, {onConflict:'endpoint'});
+    if(error) throw error;
+    S.settings.reminders = Object.assign({on:false,daily:''}, S.settings.reminders, {on:true}); save(true);
+    pushState='on'; await scheduleReminders(); render(true); toast('Reminders are on for this device');
+  }catch(e){ toast('Couldn’t turn on reminders: '+(e.message||e), true); }
+}
+async function disablePush(){
+  try{ const reg=await navigator.serviceWorker.ready; const sub=await reg.pushManager.getSubscription();
+    if(sub){ await sb?.from('push_subscriptions').delete().eq('endpoint', sub.endpoint); await sub.unsubscribe(); } }catch(e){}
+  pushState='off'; render(true); toast('Reminders are off for this device');
+}
+async function sendTestReminder(){
+  if(!sbUser) return;
+  const {error}=await sb.from('reminders').upsert({user_id:sbUser.id, key:'test:'+Date.now(), due_at:new Date().toISOString(), title:'Momentum test ✓', body:'Reminders are working on this device.', url:'./'});
+  toast(error?error.message:'Test sent — it arrives within 5 minutes', !!error);
+}
+function at(k, hhmm){ const [h,m]=(hhmm||'09:00').split(':').map(Number); const d=parseK(k); d.setHours(h,m,0,0); return d; }
+function buildReminders(){
+  const out=[], now=Date.now(), horizon=now+21*864e5, t=todayK(), q=curQuarter();
+  const add=(key,d,title,body,url)=>{ const ms=+d; if(ms>now && ms<horizon) out.push({key, due_at:new Date(ms).toISOString(), title, body, url:url||'./'}); };
+  const nextMorning = () => { const d=at(t,'09:00'); return +d>now ? d : at(addDays(t,1),'09:00'); };
+  if(q && !q.closed){
+    for(let w=0; w<qWeeks(q); w++){ if(!wrev(q,w)?.done) add(`week:${q.id}:${w}`, dueAt(q,w), 'Weekly review time ⏰', `Your week ${w+1} review is ready — about 10 minutes.`, './#/today'); }
+    const pend=pendingReview(); if(pend) add(`nudge:${q.id}:${pend.w}:${t}`, nextMorning(), 'Your weekly review is waiting', 'Finish last week’s review to unlock the app.', './#/today');
+    monthsOf(q).forEach((M,m)=>{
+      if(!planOK(mrev(q,m))) add(`mplan:${q.id}:${m}`, at(wStart(q,M.first),'08:00'), `Plan ${M.name}`, `Set your vision and top 3 for the next ${M.weeks.length} weeks.`, `./#/review/month/${q.id}/${m}`);
+      if(!mrev(q,m)?.done) add(`mrefl:${q.id}:${m}`, new Date(+dueAt(q,M.last)+10*60000), `${M.name} reflection`, `After your weekly review, take a few minutes to reflect on ${M.name}.`, `./#/review/month/${q.id}/${m}`);
+    });
+    if(qState(q)==='ended') add(`qdone:${q.id}:${t}`, nextMorning(), 'Your quarter is complete 🎉', 'Review it and set next quarter’s goals.', `./#/review/quarter/${q.id}`);
+    else add(`qend:${q.id}`, at(addDays(qLast(q),-2),'10:00'), `${qName(q)} ends Sunday`, 'Get ready to review the quarter and set your next 3 goals.', `./#/review/quarter/${q.id}`);
+  }
+  const daily=S.settings.reminders?.daily;
+  if(daily) for(let i=0;i<14;i++){ const k=addDays(t,i); if(i===0 && peek(k)?.answered?.grat) continue; add(`daily:${k}`, at(k,daily), 'Daily check-in', 'Gratitude, today’s vision and your top 3 — two minutes.', './#/today'); }
+  return out;
+}
+function queueReminders(){ clearTimeout(remT); remT=setTimeout(scheduleReminders, 4000); }
+async function scheduleReminders(){
+  if(!sb || !sbUser || !S.settings.reminders?.on) return;
+  try{
+    const list=buildReminders().map(r=>({...r, user_id:sbUser.id}));
+    await sb.from('reminders').delete().eq('user_id', sbUser.id).is('sent_at', null).not('key','like','test:%');
+    if(list.length) await sb.from('reminders').upsert(list, {onConflict:'user_id,key', ignoreDuplicates:true});
+  }catch(e){ /* retried on the next sync */ }
+}
+function remindersBlock(){
+  if(!sbUser) return `<p class="hint" style="margin:0">Sign in to sync (above) to turn on reminders. They follow you to every device where you allow them.</p>`;
+  if(pushState==='unsupported'){
+    if(isIOS && !isStandalone()) return `<p class="hint" style="margin:0">On iPhone, reminders work once Momentum is on your Home Screen: tap <b>Share</b> → <b>Add to Home Screen</b>, then open Momentum from that icon and come back here.</p>`;
+    return `<p class="hint" style="margin:0">This browser can’t show notifications${location.protocol==='file:'?' when the app is opened as a file. Open it from its web address instead':''}.</p>`;
+  }
+  if(pushState==='blocked') return `<p class="hint" style="margin:0">Notifications are blocked for Momentum. Allow them in your phone or browser settings, then come back here.</p>`;
+  const R=S.settings.reminders||{};
+  const times=['','06:30','07:00','07:30','08:00','08:30','09:00','12:00','17:00','20:00'];
+  const daily=`<label class="f" for="s-daily">Daily check-in reminder</label><select id="s-daily" data-path="settings.reminders.daily" data-rerender>${times.map(v=>`<option value="${v}" ${(R.daily||'')===v?'selected':''}>${v?fmtTime(v):'Off'}</option>`).join('')}</select>`;
+  if(pushState==='on') return `<p class="hint">Reminders are <b>on</b> for this device: your ${DAYNAMES[S.settings.reviewDay]} ${fmtTime(S.settings.reviewTime)} weekly review, monthly plans and reflections, and the end of each quarter.</p>${daily}
+    <div class="row" style="margin-top:12px"><button class="btn sm ghost" data-action="push-test">Send a test</button><button class="btn sm ghost" data-action="push-off">Turn off on this device</button></div>`;
+  return `<p class="hint">Get a notification when your weekly review is due, when a month starts and ends, and before your quarter wraps up.</p>
+    <button class="btn sm" data-action="push-on">Turn on reminders</button>`;
+}
+async function loadVersions(){
+  if(!sb||!sbUser) return;
+  const {data,error}=await sb.from('journal_versions').select('id,saved_at').eq('user_id',sbUser.id).order('saved_at',{ascending:false}).limit(20);
+  versions = error ? [] : data; render(true);
+}
+async function restoreVersion(id){
+  const v=versions?.find(x=>String(x.id)===String(id)); if(!v) return;
+  if(!confirm(`Restore your journal to how it was on ${new Date(v.saved_at).toLocaleString()}? Your current version is saved in this list first.`)) return;
+  await push();
+  const {data,error}=await sb.from('journal_versions').select('data').eq('id',id).single();
+  if(error){ toast(error.message,true); return; }
+  S=Object.assign(defaults(), data.data); S.settings=Object.assign(defaults().settings, S.settings||{});
+  touch(); writeLocal(); await push(); versions=null; go('#/today'); toast('Restored');
+}
+async function deleteAccount(){
+  if(!confirm('Delete your Momentum account and all of your journal data, on every device? This cannot be undone.')) return;
+  if(prompt('Type DELETE to confirm')!=='DELETE') return;
+  const {error}=await sb.rpc('delete_my_account');
+  if(error){ toast(error.message,true); return; }
+  try{ const reg=await navigator.serviceWorker?.ready; const sub=await reg?.pushManager?.getSubscription(); await sub?.unsubscribe(); }catch(e){}
+  await sb.auth.signOut(); S=defaults(); writeLocal(); go('#/today'); toast('Your account was deleted');
 }
 function authBlock(){
   if(!sb) return `<p class="hint">Sync isn’t available right now (offline, or the sync service couldn’t load). Your journal is still saved on this device.</p>`;
@@ -1039,12 +1143,16 @@ function vSettings(){
   return `<h1>Settings</h1><p class="sub">&nbsp;</p>
     ${card('Profile','pen', `<label class="f" for="s-name" style="margin-top:0">Name</label>${inp('profile.name','','id="s-name"')}`)}
     ${card('Sync across devices','cloud', authBlock())}
+    ${card('Reminders','review', remindersBlock())}
     ${q&&!q.closed?card('Current quarter','review', `<p class="hint" style="margin:0"><b>${qName(q)}</b> · ${fmtShort(q.start)} – ${fmtShort(qLast(q))} · ${qWeeks(q)} weeks<br>${monthsOf(q).map(M=>`${M.name} (${M.weeks.length} wks)`).join(' · ')}</p><p class="hint" style="margin:8px 0 0">Quarters follow the calendar. To finish early, use the <a href="#/review/quarter/${q.id}">quarter review</a>.</p>`):''}
     ${card('Weekly review','review', `<p class="hint">Your weekly review becomes required at this time each week and must be finished before you can use the app.</p>
       <div class="grid2"><div><label class="f" for="s-rd" style="margin-top:0">Day</label><select id="s-rd" data-path="settings.reviewDay" data-num>${DAYNAMES.map((n,i)=>`<option value="${i}" ${+S.settings.reviewDay===i?'selected':''}>${n}</option>`).join('')}</select></div>
       <div><label class="f" for="s-rt" style="margin-top:0">Time</label><input id="s-rt" type="time" data-path="settings.reviewTime" value="${esc(S.settings.reviewTime)}"></div></div>`)}
     ${card('Backup & data','book', `<p class="hint">${sbUser?'Your journal is backed up in the cloud. You can also export a copy as a file.':'Without sync, everything is saved only in this browser. Export a backup regularly.'}</p>
-      <div class="row"><button class="btn sm" data-action="export">Export backup</button><button class="btn sm ghost" data-action="import">Import backup</button><button class="btn sm danger" data-action="reset">Erase everything</button></div>`)}`;
+      <div class="row"><button class="btn sm" data-action="export">Export backup</button><button class="btn sm ghost" data-action="import">Import backup</button>${sbUser?'':'<button class="btn sm danger" data-action="reset">Erase everything</button>'}</div>
+      ${sbUser?`<details class="more" ${versions?'open':''}><summary data-action="ver-load">Restore an earlier version</summary><div>${versions===null?'<p class="hint">Loading…</p>':versions.length?versions.map(v=>`<div class="item"><span class="txt">${new Date(v.saved_at).toLocaleString(undefined,{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</span><button class="link" data-action="ver-restore" data-id="${v.id}">Restore</button></div>`).join(''):'<p class="hint">No saved versions yet. A snapshot is kept every 15 minutes while you use the app (last 20).</p>'}</div></details>`:''}`)}
+    ${sbUser?card('Account','pen', `<p class="hint">Permanently delete your account and every entry, on all devices.</p><button class="btn sm danger" data-action="acct-delete">Delete my account</button>`):''}
+    <p class="hint" style="text-align:center;margin:18px 0 4px">Momentum v${APP_VERSION}</p>`;
 }
 
 /* ================= events ================= */
@@ -1091,6 +1199,12 @@ function act(a,b){
       }
       return;
     }
+    case 'push-on': enablePush(); return;
+    case 'push-off': disablePush(); return;
+    case 'push-test': sendTestReminder(); return;
+    case 'ver-load': if(versions===null) loadVersions(); return;
+    case 'ver-restore': restoreVersion(ds.id); return;
+    case 'acct-delete': deleteAccount(); return;
     case 'auth-in': case 'auth-up': case 'auth-out': case 'auth-forgot': case 'sync-now': authAct(a); return;
     case 'dq-slot': D.useAlt = ds.v==='alt'; save(true); render(true); return;
     case 'dg-add': D.goals.push({id:uid(),title:'',type:'sales',target:'',current:0}); save(true); render(true); return;
@@ -1167,6 +1281,7 @@ let toastT;
 function toast(m,err){ const t=document.getElementById('toast'); t.textContent=m; t.className='show'+(err?' err':''); clearTimeout(toastT); toastT=setTimeout(()=>t.className='',err?3000:1400); }
 try{ const th=localStorage.getItem(KEY+'.theme'); if(th) document.documentElement.dataset.theme=th; }catch(e){}
 initSync();
+if('serviceWorker' in navigator && /^https:|^http:\/\/(localhost|127\.0\.0\.1)/.test(location.href)){ navigator.serviceWorker.register('sw.js').then(()=>refreshPushState()).then(()=>{ if(location.hash.includes('settings')) render(true); }).catch(()=>{ pushState='unsupported'; }); } else pushState='unsupported';
 render();
 setInterval(()=>{ if(sbUser && document.visibilityState==='visible') pull(); }, 60000);
 setInterval(()=>{ if(!locked && S.years.length && pendingReview()) render(); }, 30000);
