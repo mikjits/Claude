@@ -1,0 +1,14 @@
+{
+  "name": "Momentum",
+  "short_name": "Momentum",
+  "description": "Quarterly goals, daily habits, calls and sales — one week at a time.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1c2c80",
+  "theme_color": "#1c2c80",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
