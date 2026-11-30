@@ -265,6 +265,14 @@ body.locked .icon-btn[href]{display:none}
 .ci-chip{border:0;background:var(--accent-2);color:var(--accent);font-weight:700;font-size:12.5px;border-radius:99px;padding:5px 11px}
 .ci-done{padding:12px 16px}
 .ci-done .ci-chips{margin-top:10px}
+
+.syncdot{width:10px;height:10px;border-radius:50%;background:var(--line);display:inline-block;margin-right:4px}
+.syncdot.ok{background:var(--accent)} .syncdot.syncing{background:var(--warn)} .syncdot.error{background:var(--danger)}
+.slotopt{display:block;width:100%;text-align:left;border:2px solid var(--line);background:var(--card);border-radius:12px;padding:10px 12px;margin-bottom:8px}
+.slotopt b{display:block;font-size:14.5px} .slotopt span{font-size:13px;color:var(--muted)}
+.slotopt.on{border-color:var(--accent);background:var(--accent-2)}
+.slotinfo{background:var(--field);border-radius:12px;padding:10px 12px;margin-top:10px}
+.slotinfo b{display:block} .slotinfo span{display:block;font-size:13px;color:var(--muted)}
 #toast{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(10px);background:var(--ink);color:var(--card);padding:8px 16px;border-radius:99px;font-size:13.5px;font-weight:600;opacity:0;transition:.2s;pointer-events:none;z-index:50;max-width:calc(100% - 32px);text-align:center}
 #toast.show{opacity:.95;transform:translateX(-50%)}
 #toast.err{background:var(--danger);color:#fff}
@@ -275,6 +283,7 @@ body.locked .icon-btn[href]{display:none}
 <body>
 <header class="top"><div class="top-in">
   <a class="brand" href="#/today"><i>✓</i>Momentum</a>
+  <a href="#/settings" id="syncdot" class="syncdot off" title="Not syncing"></a>
   <button class="icon-btn" data-action="theme" aria-label="Toggle light or dark theme"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
   <a class="icon-btn" href="#/settings" aria-label="Settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></a>
 </div></header>
@@ -283,6 +292,7 @@ body.locked .icon-btn[href]{display:none}
 <div id="toast" role="status" aria-live="polite"></div>
 <input type="file" id="importFile" accept="application/json,.json" class="sr">
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.100.0/dist/umd/supabase.min.js"></script>
 <script>
 "use strict";
 /* ================= icons ================= */
@@ -322,13 +332,88 @@ function defaults(){ return {profile:{name:''}, settings:{reviewDay:5, reviewTim
 function load(){ try{ const r=localStorage.getItem(KEY); if(r){ const d=Object.assign(defaults(), JSON.parse(r)); d.settings=Object.assign(defaults().settings, d.settings||{}); return d; } }catch(e){} return defaults(); }
 let S = load();
 let saveTimer;
+function touch(){ S.meta = S.meta || {}; S.meta.updatedAt = Date.now(); }
+function writeLocal(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); return true; }catch(e){ return false; } }
 function save(quiet){
+  touch(); schedulePush();
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(()=>{ try{ localStorage.setItem(KEY, JSON.stringify(S)); if(!quiet) toast('Saved'); }catch(e){ toast('Couldn’t save — export a backup in Settings', true); } }, 350);
+  saveTimer = setTimeout(()=>{ if(writeLocal()){ if(!quiet) toast('Saved'); } else toast('Couldn’t save — export a backup in Settings', true); }, 350);
 }
-function flush(){ clearTimeout(saveTimer); try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
-window.addEventListener('pagehide', flush);
-document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='hidden') flush(); });
+function flush(noTouch){ clearTimeout(saveTimer); if(!noTouch){ touch(); schedulePush(); } writeLocal(); }
+window.addEventListener('pagehide', ()=>{ flush(true); pushNow(); });
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='hidden'){ flush(true); pushNow(); } else pull(); });
+
+/* ================= cloud sync (Supabase) ================= */
+const SB_URL='https://rjslnzmskvetnavgeznm.supabase.co', SB_KEY='sb_publishable_ipEqD_o6l6olTtM3inj1_g_zp7UPqES';
+let sb=null, sbUser=null, pushT=null, pushing=false, pushAgain=false;
+const sync={state:'off', last:0, msg:''};
+function setSync(state,msg){ sync.state=state; if(state==='ok') sync.last=Date.now(); sync.msg=msg||''; const el=document.getElementById('syncdot'); if(el){ el.className='syncdot '+state; el.title={off:'Not syncing — sign in from Settings',syncing:'Syncing…',ok:'Synced',error:'Sync problem: '+(msg||'')}[state]||''; } }
+function initSync(){
+  if(!window.supabase){ setSync('off'); return; }
+  try{ sb=window.supabase.createClient(SB_URL,SB_KEY,{auth:{persistSession:true, autoRefreshToken:true, detectSessionInUrl:true, storageKey:'momentum.auth'}}); }catch(e){ sb=null; return; }
+  sb.auth.onAuthStateChange((ev,session)=>{
+    const u=session?.user||null, changed=(u?.id||null)!==(sbUser?.id||null); sbUser=u;
+    if(ev==='PASSWORD_RECOVERY'){ setTimeout(async()=>{ const pw=prompt('Choose a new password (at least 8 characters):'); if(pw && pw.length>=8){ const {error}=await sb.auth.updateUser({password:pw}); toast(error?error.message:'Password updated', !!error); } },50); }
+    if(changed){ if(u) pull(true); else setSync('off'); if(!locked) render(true); }
+  });
+}
+function schedulePush(){ if(!sbUser) return; clearTimeout(pushT); pushT=setTimeout(push,1500); }
+function pushNow(){ if(sbUser && pushT){ clearTimeout(pushT); push(); } }
+async function push(){
+  pushT=null; if(!sb||!sbUser) return;
+  if(pushing){ pushAgain=true; return; }
+  pushing=true; setSync('syncing');
+  try{ const {error}=await sb.from('journals').upsert({user_id:sbUser.id, data:S, updated_at:new Date().toISOString()});
+    if(error) setSync('error', error.message); else setSync('ok'); }
+  catch(e){ setSync('error', 'Offline — will retry'); setTimeout(schedulePush, 15000); }
+  finally{ pushing=false; }
+  if(pushAgain){ pushAgain=false; push(); }
+}
+const isTyping = () => { const a=document.activeElement; return !!a && main.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type!=='checkbox'; };
+async function pull(){
+  if(!sb||!sbUser||pushing) return;
+  setSync('syncing');
+  let data, error; try{ ({data,error}=await sb.from('journals').select('data,updated_at').eq('user_id',sbUser.id).maybeSingle()); }catch(e){ setSync('error','Offline'); return; }
+  if(error){ setSync('error', error.message); return; }
+  if(!data){ touch(); writeLocal(); return push(); }
+  const remoteT = data.data?.meta?.updatedAt || Date.parse(data.updated_at) || 0;
+  const localT = S.meta?.updatedAt || 0;
+  const localEmpty = !S.years.length && !Object.keys(S.days).length;
+  if(remoteT>localT || (localEmpty && remoteT)){
+    if(isTyping()){ setSync('ok'); setTimeout(pull, 4000); return; }
+    S=Object.assign(defaults(), data.data); S.settings=Object.assign(defaults().settings, S.settings||{});
+    writeLocal(); setSync('ok'); if(!locked) render(true); else render(true);
+  } else if(localT>remoteT){ push(); }
+  else setSync('ok');
+}
+function authBlock(){
+  if(!sb) return `<p class="hint">Sync isn’t available right now (offline, or the sync service couldn’t load). Your journal is still saved on this device.</p>`;
+  if(sbUser) return `<p class="hint" style="margin-bottom:8px">Signed in as <b>${esc(sbUser.email)}</b>. Your journal syncs automatically across every device where you sign in.</p>
+    <p class="hint">${sync.state==='error'?'⚠️ '+esc(sync.msg):sync.last?'Last synced '+new Date(sync.last).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}):'Syncing…'}</p>
+    <div class="row"><button class="btn sm" data-action="sync-now">Sync now</button><button class="btn sm ghost" data-action="auth-out">Sign out</button></div>`;
+  return `<p class="hint">Sign in to keep your journal in sync on your phone, tablet and computer.</p>
+    <label class="f" for="auth-email" style="margin-top:0">Email</label><input id="auth-email" type="email" autocomplete="email" inputmode="email">
+    <label class="f" for="auth-pass">Password</label><input id="auth-pass" type="password" autocomplete="current-password" data-enter="auth-in">
+    <div class="row" style="margin-top:12px"><button class="btn sm" data-action="auth-in">Sign in</button><button class="btn sm ghost" data-action="auth-up">Create account</button><span class="spacer"></span><button class="link" data-action="auth-forgot">Forgot password?</button></div>
+    <p class="hint" id="auth-msg" style="margin:10px 0 0"></p>`;
+}
+async function authAct(a){
+  if(!sb) return;
+  const email=(document.getElementById('auth-email')?.value||'').trim(), pass=document.getElementById('auth-pass')?.value||'';
+  const msg=t=>{ const el=document.getElementById('auth-msg'); if(el) el.textContent=t; };
+  const redirect = /^https?:/.test(location.protocol) ? location.origin+location.pathname : undefined;
+  if(a==='auth-out'){
+    if(!confirm('Sign out on this device? Your journal stays safe in the cloud and will be removed from this device.')) return;
+    await push(); await sb.auth.signOut(); S=defaults(); writeLocal(); go('#/today'); toast('Signed out'); return;
+  }
+  if(a==='sync-now'){ await push(); await pull(); render(true); return; }
+  if(!email){ msg('Enter your email.'); return; }
+  if(a==='auth-forgot'){ const {error}=await sb.auth.resetPasswordForEmail(email,{redirectTo:redirect}); msg(error?error.message:'Check your email for a link to reset your password.'); return; }
+  if(pass.length<8){ msg('Passwords need at least 8 characters.'); return; }
+  msg('One moment…');
+  if(a==='auth-in'){ const {error}=await sb.auth.signInWithPassword({email,password:pass}); if(error){ msg(/confirm/i.test(error.message)?'Please confirm your email first — check your inbox for the link.':error.message); return; } toast('Signed in — syncing'); return; }
+  if(a==='auth-up'){ const {data,error}=await sb.auth.signUp({email,password:pass,options:{emailRedirectTo:redirect}}); if(error){ msg(error.message); return; } msg(data.session?'Account created — syncing.':'Almost done: check your email and tap the confirmation link, then sign in here.'); }
+}
 const uid = () => Math.random().toString(36).slice(2,9);
 const getP = path => path.split('.').reduce((o,k)=> o==null?undefined:o[k], S);
 function setP(path, v){
@@ -359,6 +444,26 @@ const qWeeks = q => +(q?.weeks) || 12;
 const qDays = q => qWeeks(q)*7;
 const qEnd = q => addDays(q.start, qDays(q));
 const qLast = q => addDays(q.start, qDays(q)-1);
+function mondayOf(k){ const d=parseK(k); return addDays(k, -((d.getDay()+6)%7)); }
+function calOf(k){ const d=parseK(k); return {year:d.getFullYear(), q:Math.floor(d.getMonth()/3)+1}; }
+const calOfWeek = mon => calOf(addDays(mon,3));
+const calCmp = (a,b) => a.year-b.year || a.q-b.q;
+const calNext = c => c.q===4 ? {year:c.year+1,q:1} : {year:c.year,q:c.q+1};
+const qCal = q => q.cal || calOfWeek(q.start);
+function calSpan(c){
+  const F=keyOf(new Date(c.year,(c.q-1)*3,1)), L=keyOf(new Date(c.year,c.q*3,0));
+  let m=mondayOf(F); if(addDays(m,3)<F) m=addDays(m,7);
+  let n=0; while(addDays(m,n*7+3)<=L) n++;
+  return {start:m, weeks:n};
+}
+function planSlot(c, joinK){
+  const sp=calSpan(c);
+  if(joinK && joinK>sp.start){ const m=mondayOf(joinK); const left=sp.weeks-diffDays(sp.start,m)/7; return {cal:c, start:m, weeks:left, partial:true}; }
+  return {cal:c, start:sp.start, weeks:sp.weeks, partial:false};
+}
+const qName = q => { const c=qCal(q); return `Q${c.q} ${c.year}${q.partial?' kickoff':''}`; };
+const yLabel = y => y.calYear ? String(y.calYear) : 'Year '+(S.years.indexOf(y)+1);
+function yearDone(y){ return quartersOf(y).some(q=>q.closed && (y.calYear ? (qCal(q).q===4 && qCal(q).year===y.calYear) : quartersOf(y).length>=4)); }
 const MONTHN = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 function monthsOf(q){
   const n=qWeeks(q), g=[];
@@ -371,12 +476,6 @@ function monthsOf(q){
 }
 const monthIdx = (q,w) => Math.max(0, monthsOf(q).findIndex(m=>m.weeks.includes(w)));
 const mLabel = (q,m) => { const M=monthsOf(q)[m]; return `${M.name} · weeks ${M.first+1}–${M.last+1}`; };
-function suggestWeeks(start){
-  const d=parseK(start); let best=13, bestDiff=99;
-  for(let i=0;i<5;i++){ const qm=Math.floor(d.getMonth()/3)*3+2+i*3; const end=new Date(d.getFullYear(), qm+1, 0); const w=Math.round((diffDays(start,keyOf(end))+1)/7);
-    if(w>=11 && w<=14 && Math.abs(w-13)<bestDiff){ best=w; bestDiff=Math.abs(w-13); } }
-  return best;
-}
 const curQuarter = () => S.quarters[S.quarters.length-1] || null;
 const quartersOf = y => S.quarters.filter(q=>q.yearId===y.id);
 const qFor = k => S.quarters.find(q=>k>=q.start && k<qEnd(q)) || null;
@@ -384,7 +483,6 @@ const weekIdx = (q,k) => Math.floor(diffDays(q.start,k)/7);
 const wStart = (q,w) => addDays(q.start, w*7);
 function qState(q){ const t=todayK(); if(!q) return 'none'; if(q.closed) return 'closed'; if(t<q.start) return 'future'; if(t>=qEnd(q)) return 'ended'; return 'active'; }
 function yearEnd(y){ const i=S.years.indexOf(y); return S.years[i+1]?.start || '9999-12-31'; }
-const qNum = q => quartersOf(yearById(q.yearId)).indexOf(q)+1;
 
 function day(k){ if(!S.days[k]) S.days[k]={grat:['','',''], focus:'', mits:[{text:'',done:false},{text:'',done:false},{text:'',done:false}], calls:0, sales:'', journal:'', habits:{}}; return S.days[k]; }
 const peek = k => S.days[k];
@@ -457,7 +555,7 @@ function dueItems(){
   const st=qState(q);
   if(st==='ended') out.push({href:`#/review/quarter/${q.id}`, t:'Your quarter is complete', s:'Review the quarter, then set next quarter’s goals'});
   if(st==='closed'){
-    if(quartersOf(y).length>=4) out.push({href:`#/review/year/${y.id}`, t:'Your year is complete', s:'Review the year and set next year’s goals'});
+    if(yearDone(y)) out.push({href:`#/review/year/${y.id}`, t:'Your year is complete', s:'Review the year and set next year’s goals'});
     else out.push({href:'#/plan/quarter', t:'Plan your next quarter', s:'Set next quarter’s 3 goals'});
   }
   if(st==='active'||st==='ended'){
@@ -552,16 +650,21 @@ function vWelcome(){
     <section class="card"><label class="f" for="w-name" style="margin-top:0">What should we call you?</label>
       <input id="w-name" type="text" autocomplete="given-name" data-enter="welcome">
       <div class="wiz-nav"><button class="btn" data-action="welcome">Get started</button></div></section>
-    <p class="hint" style="text-align:center">Your data stays on this device. Export a backup any time in Settings.</p></div>`;
+    <section class="card"><details class="more" style="margin:0" ${sbUser?'open':''}><summary style="color:var(--ink);font-size:15px">Already use Momentum on another device? Sign in</summary><div>${authBlock()}</div></details></section></div>`;
 }
 function startDraft(kind){
   if(kind==='year'){
-    const prev=curYear();
-    S.draft={kind:'year', step:0, vision:prev?.vision||'', start:todayK(), goals: prev? prev.goals.map(g=>({id:uid(),title:g.title,type:g.type,target:g.target,current:0})) : [{id:uid(),title:'',type:'sales',target:'',current:0},{id:uid(),title:'',type:'calls',target:'',current:0}]};
+    const prev=curYear(), t=todayK(), c=calOfWeek(mondayOf(t)), sl=planSlot(c,t);
+    const calYear = prev ? (prev.calYear || qCal(quartersOf(prev).slice(-1)[0]||{start:t}).year)+1 : ((c.q===4 && (sl.partial || sl.weeks<2)) ? c.year+1 : c.year);
+    S.draft={kind:'year', step:0, calYear, vision:prev?.vision||'', start:t, goals: prev? prev.goals.map(g=>({id:uid(),title:g.title,type:g.type,target:g.target,current:0})) : [{id:uid(),title:'',type:'sales',target:'',current:0},{id:uid(),title:'',type:'calls',target:'',current:0}]};
   } else {
-    const y=curYear(), pq=curQuarter();
-    let start=todayK(); if(pq && pq.yearId===y.id && qEnd(pq)>start && !pq.closedOn) start=qEnd(pq);
-    S.draft={kind:'quarter', step:0, yearId:y.id, start,
+    const y=curYear(), pq=curQuarter(), t=todayK(), tc=calOfWeek(mondayOf(t));
+    let slot, alt=null;
+    const base = pq ? calNext(qCal(pq)) : null;
+    if(base && calCmp(base,tc)>=0) slot=planSlot(base);
+    else { const now=planSlot(tc,t), nxt=planSlot(calNext(tc));
+      if(now.weeks<2) slot=nxt; else if(now.partial){ slot=now; alt=nxt; } else slot=now; }
+    S.draft={kind:'quarter', step:0, yearId:y.id, slot, alt, start:slot.start,
       goals:[0,1,2].map(()=>({id:uid(),title:'',yearGoal:'',type:'milestones',target:'',current:0,why:'',plan:'',milestones:[]})),
       habits: pq ? pq.habits.map(h=>({...h,keep:true})) : [{id:uid(),name:'Make 20 calls',perWeek:5,keep:true}]};
   }
@@ -575,7 +678,7 @@ function vPlan({kind}){
   else {
     if(!y || y.closed){ go('#/plan/year'); return null; }
     if(q && q.yearId===y.id && !q.closed){ go('#/goals'); return null; }
-    if(quartersOf(y).length>=4){ go(`#/review/year/${y.id}`); return null; }
+    if(yearDone(y)){ go(`#/review/year/${y.id}`); return null; }
   }
   startDraft(kind);
   return kind==='year'?planYear(S.draft):planQuarter(S.draft);
@@ -583,25 +686,23 @@ function vPlan({kind}){
 const stepsBar=(n,cur)=>`<div class="steps">${[...Array(n)].map((_,i)=>`<i class="${i<=cur?'on':''}"></i>`).join('')}</div>`;
 const wizNav=(step,last,label)=>`<div class="wiz-nav">${step>0?`<button class="btn ghost" data-action="wiz-step" data-d="-1">Back</button>`:''}<button class="btn" data-action="${step===last?'wiz-finish':'wiz-step'}" data-d="1">${step===last?label:'Next'}</button></div>`;
 function planYear(D){
-  const n=S.years.length+1; let body='';
-  if(D.step===0) body=`<p class="hint" style="margin:0">Year ${n} · Step 1 of 2</p><h1>Your vision</h1><p class="sub">Where do you want to be in 10, 20, 60 years? Write it in the present tense (“I am… I have…”) and make it vivid. Who is this person? What do they care about? What have they accomplished, and why does it matter?</p>
+  const n=D.calYear||S.years.length+1; let body='';
+  if(D.step===0) body=`<p class="hint" style="margin:0">${n} · Step 1 of 2</p><h1>Your vision</h1><p class="sub">Where do you want to be in 10, 20, 60 years? Write it in the present tense (“I am… I have…”) and make it vivid. Who is this person? What do they care about? What have they accomplished, and why does it matter?</p>
     <section class="card">${ta('draft.vision','I am…','tall')}</section>`;
-  else body=`<p class="hint" style="margin:0">Year ${n} · Step 2 of 2</p><h1>This year’s goals</h1><p class="sub">What must happen this year to be on track to your vision? Give each a measurable target. Sales and calls fill in automatically from your daily log.</p>
+  else body=`<p class="hint" style="margin:0">${n} · Step 2 of 2</p><h1>Your ${n} goals</h1><p class="sub">What must happen in ${n} to be on track to your vision? Give each a measurable target. Sales and calls fill in automatically from your daily log.</p>
     <section class="card">${D.goals.map((g,i)=>`<div class="ygrow"><input type="text" data-path="draft.goals.${i}.title" value="${esc(g.title)}" placeholder="${['e.g. Earn $250,000 in sales','e.g. Make 5,000 calls','e.g. Get 50 referrals'][i%3]}" aria-label="Yearly goal">
         <select data-path="draft.goals.${i}.type" aria-label="Measured by">${Object.entries(YTYPES).map(([k,l])=>`<option value="${k}" ${g.type===k?'selected':''}>${l}</option>`).join('')}</select>
         <input type="text" inputmode="decimal" data-path="draft.goals.${i}.target" value="${esc(g.target)}" placeholder="Target" aria-label="Target">
         <button class="x" data-action="dg-del" data-i="${i}" aria-label="Remove">×</button></div>`).join('')}
-      <button class="link" data-action="dg-add">+ Add a yearly goal</button>
-      <label class="f">Year starts</label><input type="date" data-path="draft.start" value="${esc(D.start)}"></section>`;
+      <button class="link" data-action="dg-add">+ Add a yearly goal</button></section>`;
   return `<div class="wiz">${stepsBar(2,D.step)}${body}${wizNav(D.step,1,'Set my year →')}</div>`;
 }
 function planQuarter(D){
-  if(D.weeksAuto!==false) D.weeks=suggestWeeks(D.start);
-  const y=yearById(D.yearId), qn=quartersOf(y).length+1;
+  const y=yearById(D.yearId), sl=D.slot;
   const ygOpts=g=>`<option value="">— none —</option>`+y.goals.map(yg=>`<option value="${yg.id}" ${g.yearGoal===yg.id?'selected':''}>${esc(yg.title||'Untitled')}</option>`).join('');
-  const head=(s,t,sub)=>`<p class="hint" style="margin:0">Quarter ${qn} of 4 · Step ${s} of 4</p><h1>${t}</h1><p class="sub">${sub}</p>`;
+  const head=(s,t,sub)=>`<p class="hint" style="margin:0">${qName(sl)} · Step ${s} of 4</p><h1>${t}</h1><p class="sub">${sub}</p>`;
   let body='';
-  if(D.step===0) body=head(1,'Your 3 goals for this quarter','What are the three most important goals to achieve this quarter to stay on track for the year? Goal 1 is the most important.')+
+  if(D.step===0) body=head(1,`Your 3 goals for ${qName(D.useAlt?D.alt:sl)}`,'What are the three most important goals to achieve this quarter to stay on track for the year? Goal 1 is the most important.')+
     D.goals.map((g,i)=>`<div class="gslot"><div class="gh"><span class="num">${i+1}</span>Goal ${i+1}${i>0?`<span class="spacer"></span><button class="link" data-action="dq-move" data-i="${i}">↑ Rank up</button>`:''}</div>
       <input type="text" data-path="draft.goals.${i}.title" value="${esc(g.title)}" placeholder="${['e.g. Close $60,000 in sales','e.g. Make 1,200 calls','e.g. Launch a referral program'][i]}" aria-label="Goal ${i+1}">
       <div class="grid2"><div><label class="f">Track progress by</label><select data-path="draft.goals.${i}.type" data-rerender>${Object.entries(GTYPES).map(([k,l])=>`<option value="${k}" ${g.type===k?'selected':''}>${l}</option>`).join('')}</select></div>
@@ -619,9 +720,9 @@ function planQuarter(D){
   else body=head(4,'Ready to commit?','For this quarter you’re committing to the daily actions that move you closer to these goals — and to the person you know you can be.')+
     `<section class="card">${D.goals.filter(g=>g.title.trim()).map((g,i)=>`<div class="item"><span class="num">${i+1}</span><span class="txt"><b>${esc(g.title)}</b><br><span class="hint">${GTYPES[g.type]}${g.type!=='milestones'&&g.target?` · target ${fmtVal(g.type,money(g.target))}`:''} · ${(g.milestones||[]).length} milestones</span></span></div>`).join('')}
       <div class="item"><span class="txt">${D.habits.filter(h=>h.keep&&h.name.trim()).map(h=>`<span class="tag ok" style="margin:0 4px 4px 0;display:inline-block">${esc(h.name)} · ${h.perWeek}/wk</span>`).join('')||'<span class="hint">No habits</span>'}</span></div>
-      <div class="grid2"><div><label class="f">Start date</label><input type="date" data-path="draft.start" data-rerender value="${esc(D.start)}"></div>
-      <div><label class="f">Length</label><select data-path="draft.weeks" data-num data-rerender>${[11,12,13,14].map(n=>`<option value="${n}" ${+D.weeks===n?'selected':''}>${n} weeks${n===suggestWeeks(D.start)?' (matches calendar)':''}</option>`).join('')}</select></div></div>
-      ${(()=>{ const fq={start:D.start, weeks:D.weeks}; return `<p class="hint" style="margin:10px 0 0">${fmtShort(D.start)} – ${fmtShort(qLast(fq))} · ${monthsOf(fq).map(M=>`${M.name} (${M.weeks.length} wks)`).join(' · ')}</p>`; })()}</section>`;
+      ${D.alt?`<label class="f">When do you want to start?</label>
+        ${[['now',D.alt&&D.slot.partial?D.slot:D.slot],['alt',D.alt]].map(([k,o])=>{ const on=(k==='now')!==!!D.useAlt; return `<button class="slotopt ${on?'on':''}" data-action="dq-slot" data-v="${k}"><b>${k==='now'?'Start now':'Start '+fmtShort(o.start)}</b><span>${k==='now'?`A ${o.weeks}-week kickoff for the rest of ${qName({...o,partial:false})}, then you’re synced to the calendar`:`Begin with the full ${qName(o)} (${o.weeks} weeks)`}</span></button>`; }).join('')}`:''}
+      ${(()=>{ const o=D.useAlt?D.alt:D.slot; return `<div class="slotinfo"><b>${qName(o)}</b><span>${fmtShort(o.start)} – ${fmtShort(qLast(o))} · ${o.weeks} weeks</span><span>${monthsOf(o).map(M=>`${M.name} (${M.weeks.length} wks)`).join(' · ')}</span></div>`; })()}</section>`;
   return `<div class="wiz">${stepsBar(4,D.step)}${body}${wizNav(D.step,3,'Start my quarter →')}</div>`;
 }
 
@@ -633,7 +734,7 @@ function vToday({k}){
   if(q){
     const dn=diffDays(q.start,k)+1, y=yearById(q.yearId);
     const label = dn<1?`Starts in ${1-dn} day${1-dn===1?'':'s'}` : dn>qDays(q)?'Quarter complete' : `${monthsOf(q)[monthIdx(q,qw)].name} · Week ${qw+1} of ${qWeeks(q)} · Day ${dn} of ${qDays(q)}`;
-    hero=`<div class="hero">${ring(Math.max(0,Math.min(1,dn/qDays(q))),70,7, inQ?`W${qw+1}`:dn<1?'—':'✓')}<div style="flex:1;min-width:0"><h1>${k===t?'Today':fmtLong(k)}</h1><p>${k===t?fmtLong(k)+'<br>':''}Year ${S.years.indexOf(y)+1} · Quarter ${qNum(q)} · ${label}</p>
+    hero=`<div class="hero">${ring(Math.max(0,Math.min(1,dn/qDays(q))),70,7, inQ?`W${qw+1}`:dn<1?'—':'✓')}<div style="flex:1;min-width:0"><h1>${k===t?'Today':fmtLong(k)}</h1><p>${k===t?fmtLong(k)+'<br>':''}${yLabel(y)} · ${qName(q)} · ${label}</p>
       <div class="daynav"><a href="#/today/${addDays(k,-1)}" aria-label="Previous day">${I.left}</a>${k!==t?'<a href="#/today">Back to today</a>':''}<a href="#/today/${addDays(k,1)}" aria-label="Next day">${I.right}</a></div></div></div>`;
   }
   const habits=q?q.habits:[];
@@ -696,7 +797,7 @@ function vHabits(){
       <div class="row" style="margin-top:10px"><span class="tag ${wc>=h.perWeek?'ok':''}">${wc}/${h.perWeek} this week${wc>=h.perWeek?' ✓':''}</span><span class="hint" style="margin:0;font-size:12px">${Math.round(pct*100)}% of target this quarter</span><span class="spacer"></span><button class="link" style="color:var(--danger)" data-action="habit-del" data-id="${h.id}">Remove</button></div>
       <details class="more"><summary>Quarter history</summary><div class="heat" style="grid-template-columns:repeat(${qWeeks(q)},1fr)">${heat}</div></details></section>`;
   }).join('');
-  return `<h1>Habits</h1><p class="sub">Quarter ${qNum(q)} · Week ${w+1} of ${qWeeks(q)} · ${fmtShort(days[0])} – ${fmtShort(days[6])}</p>
+  return `<h1>Habits</h1><p class="sub">${qName(q)} · Week ${w+1} of ${qWeeks(q)} · ${fmtShort(days[0])} – ${fmtShort(days[6])}</p>
     ${cards||'<p class="empty">No habits yet.</p>'}
     <section class="card"><h2 style="margin-bottom:8px">Add a habit</h2><div class="addrow" style="margin-top:0"><input type="text" id="habit-new" placeholder="e.g. 50 push-ups" data-enter="habit-add"><input class="hgoal" type="number" id="habit-goal" min="1" max="7" value="7" aria-label="Days per week"><button class="btn sm" data-action="habit-add">Add</button></div></section>`;
 }
@@ -721,8 +822,8 @@ function vGoals(){
       <div class="addrow"><input type="text" id="ms-new-${i}" placeholder="Add a milestone" data-enter="ms-add" data-i="${i}"><button class="btn sm ghost" data-action="ms-add" data-i="${i}">Add</button></div>
       <details class="more"><summary>Why & plan</summary><div><input type="text" data-path="quarters.${qi}.goals.${i}.why" value="${esc(g.why)}" placeholder="Why it matters" style="margin-bottom:8px">${ta(`quarters.${qi}.goals.${i}.plan`,'Resources & notes')}</div></details>
     </div></div></section>`; }).join('') : `<section class="card"><p class="empty" style="margin-bottom:10px">No active quarter plan.</p>${banners(dueItems())}</section>`;
-  return `<h1>Goals</h1><p class="sub">Year ${yi+1} · started ${fmtMY(y.start)}</p>
-  ${qActive?`<div class="section-title">Quarter ${qNum(q)} · ${fmtShort(q.start)} – ${fmtShort(qLast(q))}<span>${qState(q)==='active'?`Week ${weekIdx(q,t)+1} of ${qWeeks(q)}`:qState(q)==='future'?'Starts '+fmtShort(q.start):'Complete'}</span></div>`:'<div class="section-title">Quarter goals</div>'}
+  return `<h1>Goals</h1><p class="sub">${yLabel(y)}</p>
+  ${qActive?`<div class="section-title">${qName(q)} · ${fmtShort(q.start)} – ${fmtShort(qLast(q))}<span>${qState(q)==='active'?`Week ${weekIdx(q,t)+1} of ${qWeeks(q)}`:qState(q)==='future'?'Starts '+fmtShort(q.start):'Complete'}</span></div>`:'<div class="section-title">Quarter goals</div>'}
   ${qGoals}
   <div class="section-title">This year<a href="#/review/year/${y.id}">Year overview ›</a></div>
   <section class="card">${yGoals||'<p class="empty">No yearly goals.</p>'}<p class="hint" style="margin:12px 0 0">The tick on each bar shows where you’d be on pace for the year.</p></section>
@@ -740,12 +841,12 @@ function vReview(r){
   const cw=weekIdx(q,t);
   const tl=[...Array(qWeeks(q))].map((_,w)=>{ const done=wrev(q,w)?.done, ready=reviewReady(q,w); const cls=done?'done':ready?'due':w>cw?'fut':''; return `<a class="wk ${cls} ${w===cw&&!q.closed?'cur':''}" href="#/review/week/${q.id}/${w}">W${w+1}<small>${done?'✓':ready?'Due':fmtShort(wStart(q,w)).replace(' ',' ')}</small></a>`; }).join('');
   const months=monthsOf(q).map((M,m)=>{ const mr=mrev(q,m); return `<a href="#/review/month/${q.id}/${m}"><span class="num">${m+1}</span><div class="t"><b>${M.name} · Weeks ${M.first+1}–${M.last+1}</b><span>${mr?.done?'Reflection complete':planOK(mr)?'Planned · reflect after week '+(M.last+1):`Set your focus for these ${M.weeks.length} weeks`}</span></div>${mr?.done?'<span class="tag ok">Done</span>':''}<span>›</span></a>`; }).join('');
-  const past=S.quarters.filter(x=>x.closed && x!==q).reverse().map(x=>{ const gs=x.goals.filter(g=>g.title); const avg=gs.length?gs.reduce((a,g)=>a+goalProg(g,x).pct,0)/gs.length:0; return `<a href="#/review/quarter/${x.id}"><span class="num">Q${qNum(x)}</span><div class="t"><b>Year ${S.years.indexOf(yearById(x.yearId))+1} · ${fmtShort(x.start)} – ${fmtShort(qLast(x))}</b><span>${Math.round(avg*100)}% average goal completion</span></div><span>›</span></a>`; }).join('');
-  return `<h1>Review</h1><p class="sub">Quarter ${qNum(q)} · check in weekly, reflect at the end of each month, review at the end of the quarter.</p>
+  const past=S.quarters.filter(x=>x.closed && x!==q).reverse().map(x=>{ const gs=x.goals.filter(g=>g.title); const avg=gs.length?gs.reduce((a,g)=>a+goalProg(g,x).pct,0)/gs.length:0; return `<a href="#/review/quarter/${x.id}"><span class="num">Q${qCal(x).q}</span><div class="t"><b>${qName(x)} · ${fmtShort(x.start)} – ${fmtShort(qLast(x))}</b><span>${Math.round(avg*100)}% average goal completion</span></div><span>›</span></a>`; }).join('');
+  return `<h1>Review</h1><p class="sub">${qName(q)} · check in weekly, reflect at the end of each month, review at the end of the quarter.</p>
     ${banners(dueItems())}
     <div class="section-title">Weekly reviews</div><section class="card"><div class="timeline">${tl}</div></section>
     <div class="section-title">Monthly plans & reflections</div><section class="card rlist">${months}</section>
-    <div class="section-title">Quarter & year</div><section class="card rlist"><a href="#/review/quarter/${q.id}"><span class="num">Q${qNum(q)}</span><div class="t"><b>Quarter review</b><span>${q.closed?'Complete':qState(q)==='ended'?'Ready now':`Opens after week ${qWeeks(q)} · `+fmtShort(qEnd(q))}</span></div><span>›</span></a><a href="#/review/year/${q.yearId}"><span class="num">Y</span><div class="t"><b>Year overview</b><span>${quartersOf(yearById(q.yearId)).length} of 4 quarters</span></div><span>›</span></a></section>
+    <div class="section-title">Quarter & year</div><section class="card rlist"><a href="#/review/quarter/${q.id}"><span class="num">Q${qCal(q).q}</span><div class="t"><b>Quarter review</b><span>${q.closed?'Complete':qState(q)==='ended'?'Ready now':`Opens after week ${qWeeks(q)} · `+fmtShort(qEnd(q))}</span></div><span>›</span></a><a href="#/review/year/${q.yearId}"><span class="num">Y</span><div class="t"><b>Year overview</b><span>${yLabel(yearById(q.yearId))} · ${quartersOf(yearById(q.yearId)).length} quarter${quartersOf(yearById(q.yearId)).length>1?'s':''} so far</span></div><span>›</span></a></section>
     ${past?`<div class="section-title">Past quarters</div><section class="card rlist">${past}</section>`:''}`;
 }
 function weekSummary(q,w){
@@ -838,24 +939,24 @@ function monthFull(q,m){
 }
 function vQuarterReview(q){
   if(!q) return '<p class="empty">Not found.</p>';
-  const qi=S.quarters.indexOf(q), qn=qNum(q), st=qState(q);
+  const qi=S.quarters.indexOf(q), qn=qName(q), st=qState(q), isLastQ=qCal(q).q===4 && (!yearById(q.yearId).calYear || qCal(q).year===yearById(q.yearId).calYear);
   const goals=q.goals.filter(g=>g.title).map(g=>{ const pr=goalProg(g,q); return `<div class="ybar"><div class="top-l">${esc(g.title)}<span>${pr.label}</span></div><div class="bar"><i style="width:${pr.pct*100}%"></i></div></div>`; }).join('');
   const habits=q.habits.map(h=>`<div class="item"><span class="txt">${esc(h.name)}</span><span class="tag">${Math.round(habitQuarterPct(q,h)*100)}%</span></div>`).join('');
-  return `<a class="link" href="#/review">‹ Review</a><h1>Quarter ${qn} review</h1><p class="sub">${fmtShort(q.start)} – ${fmtShort(qLast(q))} · ${st==='closed'?'Complete':st==='ended'?'Your quarter is done':`In progress — complete this after week ${qWeeks(q)}`}</p>
+  return `<a class="link" href="#/review">‹ Review</a><h1>${qn} review</h1><p class="sub">${fmtShort(q.start)} – ${fmtShort(qLast(q))} · ${st==='closed'?'Complete':st==='ended'?'Your quarter is done':`In progress — complete this after week ${qWeeks(q)}`}</p>
     ${card('Results','insights', `<div class="sumgrid"><div><b>${callsIn(q.start,qEnd(q))}</b><span>Calls</span></div><div><b>${fmtMoney(salesIn(q.start,qEnd(q)))}</b><span>Sales</span></div><div><b>${Object.values(S.reviews.weeks[q.id]||{}).filter(r=>r.done).length}/${qWeeks(q)}</b><span>Weekly reviews</span></div></div>`)}
     ${card('Goals','goals', goals||'<p class="empty">No goals</p>')}
     ${card('Habit consistency','habits', habits||'<p class="empty">No habits</p>')}
     ${card('Life ratings by week','heart', ratingsTable(q,[...Array(qWeeks(q))].map((_,i)=>i),true))}
     ${card('Reflect','pen', `<p class="hint">What are you most proud of?</p>${ta(`quarters.${qi}.review.proud`)}<p class="hint" style="margin-top:12px">What worked? Keep doing it.</p>${ta(`quarters.${qi}.review.worked`)}<p class="hint" style="margin-top:12px">What didn’t? What will you change next quarter?</p>${ta(`quarters.${qi}.review.didnt`)}`)}
-    ${st==='closed'?'':`<button class="btn block" data-action="quarter-close" data-q="${q.id}">${qn>=4?'Close quarter & review the year →':'Close quarter & plan the next one →'}</button>${st!=='ended'?'<p class="hint" style="text-align:center;margin-top:8px">You’re still inside this quarter. Closing now ends the quarter early.</p>':''}`}`;
+    ${st==='closed'?'':`<button class="btn block" data-action="quarter-close" data-q="${q.id}">${isLastQ?'Close quarter & review the year →':'Close quarter & plan the next one →'}</button>${st!=='ended'?'<p class="hint" style="text-align:center;margin-top:8px">You’re still inside this quarter. Closing now ends the quarter early.</p>':''}`}`;
 }
 function vYearReview(y){
   if(!y) return '<p class="empty">Not found.</p>';
   const yi=S.years.indexOf(y), qs=quartersOf(y);
   const goals=y.goals.map(g=>{ const pr=yearGoalProg(g,y); return `<div class="ybar"><div class="top-l">${esc(g.title)}<span>${pr.label}</span></div><div class="bar"><i style="width:${pr.pct*100}%"></i></div></div>`; }).join('');
   const qrows=qs.map((q,i)=>`<a href="#/review/quarter/${q.id}"><span class="num">Q${i+1}</span><div class="t"><b>${q.goals.filter(g=>g.title).map(g=>esc(g.title)).join(' · ')||'—'}</b><span>${fmtShort(q.start)} – ${fmtShort(qLast(q))} · ${q.closed?'Complete':qState(q)==='future'?'Upcoming':'In progress'}</span></div><span>›</span></a>`).join('');
-  const done=qs.length>=4 && qs.every(q=>q.closed);
-  return `<a class="link" href="#/goals">‹ Goals</a><h1>Year ${yi+1}</h1><p class="sub">Started ${fmtShort(y.start)} · ${qs.filter(q=>q.closed).length} of 4 quarters complete${y.closed?' · Closed':''}</p>
+  const done=yearDone(y) && qs.every(q=>q.closed);
+  return `<a class="link" href="#/goals">‹ Goals</a><h1>${yLabel(y)}</h1><p class="sub">${qs.filter(q=>q.closed).length} quarter${qs.filter(q=>q.closed).length===1?'':'s'} complete${y.closed?' · Closed':''}</p>
     ${card('Results','insights', `<div class="sumgrid"><div><b>${callsIn(y.start,yearEnd(y))}</b><span>Calls</span></div><div><b>${fmtMoney(salesIn(y.start,yearEnd(y)))}</b><span>Sales</span></div><div><b>${qs.filter(q=>q.closed).length}/4</b><span>Quarters</span></div></div>`)}
     ${card('Yearly goals','goals', goals||'<p class="empty">No goals</p>')}
     ${card('Quarters','review', `<div class="rlist">${qrows||'<p class="empty">No quarters yet</p>'}</div>`)}
@@ -916,7 +1017,7 @@ function vInsights(){
   const mc=Math.max(1,...weeks.map(x=>x.calls)), ms=Math.max(1,...weeks.map(x=>x.sales));
   const bars=(key,max,fmt,alt)=>weeks.map(x=>`<span class="${x.w===cw?'cur':''}">W${x.w+1}</span><div class="track"><div class="fill ${alt?'alt':''}" style="width:${x[key]/max*100}%"></div></div><span class="val ${x.w===cw?'cur':''}">${fmt(x[key])}</span>`).join('');
   const grats=Object.keys(S.days).sort().reverse().flatMap(dk=>S.days[dk].grat.filter(Boolean).map(g=>({dk,g}))).slice(0,10);
-  return `<h1>Insights</h1><p class="sub">Year ${S.years.indexOf(y)+1} · Quarter ${qNum(q)} · Week ${cw+1} of ${qWeeks(q)}</p>
+  return `<h1>Insights</h1><p class="sub">${yLabel(y)} · ${qName(q)} · Week ${cw+1} of ${qWeeks(q)}</p>
     <div class="stats">
       <div class="stat"><div class="k">Journal streak</div><div class="v">${streak}</div><div class="s">day${streak===1?'':'s'} in a row</div></div>
       <div class="stat"><div class="k">Habits this quarter</div><div class="v">${q.habits.length?Math.round(q.habits.reduce((a,h)=>a+habitQuarterPct(q,h),0)/q.habits.length*100)+'%':'—'}</div><div class="s">of weekly targets hit</div></div>
@@ -934,11 +1035,12 @@ function vSettings(){
   const q=curQuarter(), qi=S.quarters.indexOf(q);
   return `<h1>Settings</h1><p class="sub">&nbsp;</p>
     ${card('Profile','pen', `<label class="f" for="s-name" style="margin-top:0">Name</label>${inp('profile.name','','id="s-name"')}`)}
-    ${q&&!q.closed?card('Current quarter','review', `<div class="grid2"><div><label class="f" for="s-qs" style="margin-top:0">Start date</label><input id="s-qs" type="date" data-path="quarters.${qi}.start" data-rerender value="${esc(q.start)}"></div><div><label class="f" for="s-ql" style="margin-top:0">Length</label><select id="s-ql" data-path="quarters.${qi}.weeks" data-num data-rerender>${[11,12,13,14].map(n=>`<option value="${n}" ${qWeeks(q)===n?'selected':''}>${n} weeks</option>`).join('')}</select></div></div><p class="hint" style="margin:8px 0 0">${monthsOf(q).map(M=>`${M.name} (${M.weeks.length} wks)`).join(' · ')}</p><p class="hint" style="margin:8px 0 0">Ends ${fmtShort(qLast(q))}. To finish early, use the <a href="#/review/quarter/${q.id}">quarter review</a>.</p>`):''}
+    ${card('Sync across devices','cloud', authBlock())}
+    ${q&&!q.closed?card('Current quarter','review', `<p class="hint" style="margin:0"><b>${qName(q)}</b> · ${fmtShort(q.start)} – ${fmtShort(qLast(q))} · ${qWeeks(q)} weeks<br>${monthsOf(q).map(M=>`${M.name} (${M.weeks.length} wks)`).join(' · ')}</p><p class="hint" style="margin:8px 0 0">Quarters follow the calendar. To finish early, use the <a href="#/review/quarter/${q.id}">quarter review</a>.</p>`):''}
     ${card('Weekly review','review', `<p class="hint">Your weekly review becomes required at this time each week and must be finished before you can use the app.</p>
       <div class="grid2"><div><label class="f" for="s-rd" style="margin-top:0">Day</label><select id="s-rd" data-path="settings.reviewDay" data-num>${DAYNAMES.map((n,i)=>`<option value="${i}" ${+S.settings.reviewDay===i?'selected':''}>${n}</option>`).join('')}</select></div>
       <div><label class="f" for="s-rt" style="margin-top:0">Time</label><input id="s-rt" type="time" data-path="settings.reviewTime" value="${esc(S.settings.reviewTime)}"></div></div>`)}
-    ${card('Backup & data','book', `<p class="hint">Everything is saved in this browser, on this device. Export a backup regularly, and import it to move to a new phone or computer.</p>
+    ${card('Backup & data','book', `<p class="hint">${sbUser?'Your journal is backed up in the cloud. You can also export a copy as a file.':'Without sync, everything is saved only in this browser. Export a backup regularly.'}</p>
       <div class="row"><button class="btn sm" data-action="export">Export backup</button><button class="btn sm ghost" data-action="import">Import backup</button><button class="btn sm danger" data-action="reset">Erase everything</button></div>`)}`;
 }
 
@@ -959,7 +1061,6 @@ main.addEventListener('change', e=>{
       if(!R.done && (R.step||0)===i && secs[i].ok()){ R.step=i+1; flush(); setTimeout(()=>{ render(); toast(secs[i].title+' ✓'); }, 250); return; } }
     if(t.dataset.rerender!==undefined) render(true); return;
   }
-  if(t.dataset.path==='draft.weeks' && S.draft) S.draft.weeksAuto=false;
   if(t.dataset.todoq){ const it=S.todo.find(x=>x.id===t.dataset.todoq); if(it){ it.q=t.value; save(); render(true); } return; }
   if(t.dataset.path && (t.dataset.rerender!==undefined || t.dataset.rerenderBlur!==undefined)) render(true);
 });
@@ -977,15 +1078,18 @@ function act(a,b){
     case 'wiz-finish': {
       if(D.kind==='year'){
         const goals=D.goals.filter(g=>g.title.trim()); if(!goals.length){ toast('Add at least one yearly goal',true); return; }
-        S.years.push({id:uid(), start:D.start||todayK(), vision:D.vision, goals:goals.map(g=>({id:g.id,title:g.title.trim(),type:g.type,target:g.target,current:g.current||0})), closed:false});
+        S.years.push({id:uid(), calYear:D.calYear, start:todayK(), vision:D.vision, goals:goals.map(g=>({id:g.id,title:g.title.trim(),type:g.type,target:g.target,current:g.current||0})), closed:false});
         S.draft=null; save(true); go('#/plan/quarter'); toast('Year set. Now plan your first quarter.');
       } else {
         const goals=D.goals.filter(g=>g.title.trim()); if(!goals.length){ toast('Add at least one goal',true); return; }
-        S.quarters.push({id:uid(), yearId:D.yearId, start:D.start||todayK(), weeks:+D.weeks||suggestWeeks(D.start||todayK()), goals:goals.map(g=>({...g,title:g.title.trim(),milestones:(g.milestones||[]).filter(m=>m.text.trim())})), habits:D.habits.filter(h=>h.keep&&h.name.trim()).map(({keep,...h})=>h), closed:false, review:{}, createdAt:Date.now()});
+        const o=D.useAlt?D.alt:D.slot, yy=yearById(D.yearId); if(!quartersOf(yy).length) yy.start=o.start;
+        S.quarters.push({id:uid(), yearId:D.yearId, cal:o.cal, partial:!!o.partial, start:o.start, weeks:o.weeks, goals:goals.map(g=>({...g,title:g.title.trim(),milestones:(g.milestones||[]).filter(m=>m.text.trim())})), habits:D.habits.filter(h=>h.keep&&h.name.trim()).map(({keep,...h})=>h), closed:false, review:{}, createdAt:Date.now()});
         S.draft=null; save(true); go('#/today'); toast('Your quarter has started. Let’s go!');
       }
       return;
     }
+    case 'auth-in': case 'auth-up': case 'auth-out': case 'auth-forgot': case 'sync-now': authAct(a); return;
+    case 'dq-slot': D.useAlt = ds.v==='alt'; save(true); render(true); return;
     case 'dg-add': D.goals.push({id:uid(),title:'',type:'sales',target:'',current:0}); save(true); render(true); return;
     case 'dg-del': D.goals.splice(+ds.i,1); save(true); render(true); return;
     case 'dq-move': { const i=+ds.i; [D.goals[i-1],D.goals[i]]=[D.goals[i],D.goals[i-1]]; save(true); render(true); return; }
@@ -1016,7 +1120,7 @@ function act(a,b){
     case 'quarter-close': {
       const q=qById(ds.q); if(qState(q)!=='ended' && !confirm('End this quarter early, today?')) return;
       q.closed=true; if(qState(q)!=='ended' && todayK()<qEnd(q)) q.closedOn=todayK(); const y=yearById(q.yearId); S.draft=null; save(true);
-      if(quartersOf(y).length>=4){ go(`#/review/year/${y.id}`); toast('Quarter closed. Time to review your year.'); }
+      if(yearDone(y)){ go(`#/review/year/${y.id}`); toast('Quarter closed. Time to review your year.'); }
       else { go('#/plan/quarter'); toast('Quarter closed. Plan your next quarter.'); }
       return;
     }
@@ -1052,14 +1156,16 @@ function act(a,b){
 }
 document.getElementById('importFile').addEventListener('change', async e=>{
   const f=e.target.files[0]; if(!f) return;
-  try{ const d=JSON.parse(await f.text()); if(!d||typeof d!=='object'||!('days' in d)||!('years' in d)) throw 0; if(!confirm('Replace everything on this device with this backup?')) return; S=Object.assign(defaults(),d); save(true); go('#/today'); toast('Backup imported'); }
+  try{ const d=JSON.parse(await f.text()); if(!d||typeof d!=='object'||!('days' in d)||!('years' in d)) throw 0; if(!confirm('Replace everything on this device with this backup?')) return; S=Object.assign(defaults(),d); save(true); go('#/today'); toast('Backup imported'+(sbUser?' and syncing':'')); }
   catch(err){ toast('That file isn’t a Momentum backup',true); }
   e.target.value='';
 });
 let toastT;
 function toast(m,err){ const t=document.getElementById('toast'); t.textContent=m; t.className='show'+(err?' err':''); clearTimeout(toastT); toastT=setTimeout(()=>t.className='',err?3000:1400); }
 try{ const th=localStorage.getItem(KEY+'.theme'); if(th) document.documentElement.dataset.theme=th; }catch(e){}
+initSync();
 render();
+setInterval(()=>{ if(sbUser && document.visibilityState==='visible') pull(); }, 60000);
 setInterval(()=>{ if(!locked && S.years.length && pendingReview()) render(); }, 30000);
 document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible' && !locked && S.years.length && pendingReview()) render(); });
 </script>
