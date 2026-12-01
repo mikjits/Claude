@@ -331,7 +331,7 @@ const PROMPTS = ['One small thing you’re grateful for, now or in the past.','A
 
 /* ================= state ================= */
 const KEY = 'momentum.v2';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 function defaults(){ return {profile:{name:''}, settings:{reviewDay:5, reviewTime:'16:00', reminders:{on:false, daily:''}}, years:[], quarters:[], someday:[], todo:[], days:{}, reviews:{weeks:{}, months:{}}, draft:null}; }
 function load(){ try{ const r=localStorage.getItem(KEY); if(r){ const d=Object.assign(defaults(), JSON.parse(r)); d.settings=Object.assign(defaults().settings, d.settings||{}); return d; } }catch(e){} return defaults(); }
 let S = load();
@@ -374,20 +374,45 @@ async function push(){
   if(pushAgain){ pushAgain=false; push(); }
 }
 const isTyping = () => { const a=document.activeElement; return !!a && main.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type!=='checkbox'; };
+// A journal "has content" once there is any planning, entries or lists — a name alone does not count.
+function hasJournal(d){ return !!d && ((d.years||[]).length>0 || (d.quarters||[]).length>0 || Object.keys(d.days||{}).length>0 || (d.todo||[]).length>0 || (d.someday||[]).length>0 || !!d.draft); }
+function journalSummary(d){ const y=(d.years||[]).length, q=(d.quarters||[]).length, dd=Object.keys(d.days||{}).length; return `${y} year plan${y===1?'':'s'}, ${q} quarter${q===1?'':'s'}, ${dd} day${dd===1?'':'s'} of entries${d.draft?', a plan in progress':''}`; }
+const linkKey = () => 'momentum.linked.'+(sbUser?.id||'');
+// Before this device's journal is ever replaced, keep a copy: on the device and in the cloud version history.
+async function keepCopy(d){
+  try{ localStorage.setItem('momentum.backup', JSON.stringify({savedAt:Date.now(), data:d})); }catch(e){}
+  try{ if(sb && sbUser && hasJournal(d)) await sb.from('journal_versions').insert({user_id:sbUser.id, data:d}); }catch(e){}
+}
+function applyRemote(d){
+  S=Object.assign(defaults(), d); S.settings=Object.assign(defaults().settings, S.settings||{});
+  writeLocal(); setSync('ok'); render(true);
+}
 async function pull(){
   if(!sb||!sbUser||pushing) return;
   setSync('syncing');
   let data, error; try{ ({data,error}=await sb.from('journals').select('data,updated_at').eq('user_id',sbUser.id).maybeSingle()); }catch(e){ setSync('error','Offline'); return; }
   if(error){ setSync('error', error.message); return; }
-  if(!data){ touch(); writeLocal(); return push(); }
-  const remoteT = data.data?.meta?.updatedAt || Date.parse(data.updated_at) || 0;
-  const localT = S.meta?.updatedAt || 0;
-  const localEmpty = !S.years.length && !Object.keys(S.days).length;
-  if(remoteT>localT || (localEmpty && remoteT)){
-    if(isTyping()){ setSync('ok'); setTimeout(pull, 4000); return; }
-    S=Object.assign(defaults(), data.data); S.settings=Object.assign(defaults().settings, S.settings||{});
-    writeLocal(); setSync('ok'); if(!locked) render(true); else render(true);
-  } else if(localT>remoteT){ push(); }
+  const localHas = hasJournal(S), linked = localStorage.getItem(linkKey())==='1';
+  const link = () => { try{ localStorage.setItem(linkKey(),'1'); }catch(e){} };
+  // Nothing in the cloud yet: upload this device's journal only if it has something in it. A blank device never uploads.
+  if(!data){ if(localHas){ touch(); writeLocal(); link(); return push(); } setSync('ok'); return; }
+  const remote=data.data||{}, remoteHas=hasJournal(remote);
+  if(isTyping()){ setSync('ok'); setTimeout(pull, 4000); return; }
+  // Cloud copy is blank but this device has a journal: this device wins.
+  if(localHas && !remoteHas){ touch(); writeLocal(); link(); return push(); }
+  // This device is blank: load the cloud copy.
+  if(!localHas){ link(); if(remoteHas || JSON.stringify(remote)!==JSON.stringify(S)) applyRemote(remote); else setSync('ok'); return; }
+  // Both have a journal and this device hasn't synced with this account before: ask, never guess.
+  if(!linked && JSON.stringify(remote.years)!==JSON.stringify(S.years) || !linked && JSON.stringify(remote.days)!==JSON.stringify(S.days)){
+    const keepLocal = confirm(`This device already has a Momentum journal (${journalSummary(S)}), and your account has a different one in the cloud (${journalSummary(remote)}).\n\nOK = keep THIS DEVICE'S journal and use it everywhere.\nCancel = load the CLOUD journal onto this device.\n\nWhichever you don't pick is saved in Settings → Restore an earlier version.`);
+    link();
+    if(keepLocal){ try{ await sb.from('journal_versions').insert({user_id:sbUser.id, data:remote}); }catch(e){} touch(); writeLocal(); return push(); }
+    await keepCopy(S); return applyRemote(remote);
+  }
+  link();
+  const remoteT = remote.meta?.updatedAt || Date.parse(data.updated_at) || 0, localT = S.meta?.updatedAt || 0;
+  if(remoteT>localT){ await keepCopy(S); applyRemote(remote); }
+  else if(localT>remoteT) push();
   else setSync('ok');
 }
 /* ================= reminders (web push) ================= */
