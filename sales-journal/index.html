@@ -276,6 +276,14 @@ body.locked .icon-btn[href]{display:none}
 .slotopt.on{border-color:var(--accent);background:var(--accent-2)}
 .slotinfo{background:var(--field);border-radius:12px;padding:10px 12px;margin-top:10px}
 .slotinfo b{display:block} .slotinfo span{display:block;font-size:13px;color:var(--muted)}
+.item-txt{flex:1;min-width:0;text-align:left;background:none;border:0;padding:4px 0;font-size:14.5px;line-height:1.4;white-space:normal;overflow-wrap:anywhere;color:inherit}
+.item.done .item-txt{text-decoration:line-through;color:var(--faint)}
+.item.todo.open{border-bottom:0}
+.item-panel{padding:4px 0 12px 30px}
+.item-panel textarea{min-height:60px}
+.ms-edit{padding:8px 0;border-top:1px solid var(--line)}
+.ms-edit:first-of-type{border-top:0}
+.ms-edit textarea{min-height:44px}
 #toast{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(10px);background:var(--ink);color:var(--card);padding:8px 16px;border-radius:99px;font-size:13.5px;font-weight:600;opacity:0;transition:.2s;pointer-events:none;z-index:50;max-width:calc(100% - 32px);text-align:center}
 #toast.show{opacity:.95;transform:translateX(-50%)}
 #toast.err{background:var(--danger);color:#fff}
@@ -331,7 +339,7 @@ const PROMPTS = ['One small thing you’re grateful for, now or in the past.','A
 
 /* ================= state ================= */
 const KEY = 'momentum.v2';
-const APP_VERSION = '1.1.1';
+const APP_VERSION = '1.1.2';
 function defaults(){ return {profile:{name:''}, settings:{reviewDay:5, reviewTime:'16:00', reminders:{on:false, daily:''}}, years:[], quarters:[], someday:[], todo:[], days:{}, reviews:{weeks:{}, months:{}}, draft:null}; }
 function load(){ try{ const r=localStorage.getItem(KEY); if(r){ const d=Object.assign(defaults(), JSON.parse(r)); d.settings=Object.assign(defaults().settings, d.settings||{}); return d; } }catch(e){} return defaults(); }
 let S = load();
@@ -771,7 +779,7 @@ function render(keep){
   document.getElementById('tabs').innerHTML = hide?'':`<div class="wrap">${tabs.map(([k,l])=>`<a class="tab ${r.v===k?'on':''}" href="#/${k}">${I[k]}<span>${l}</span>${k==='review'&&due?'<span class="dot"></span>':''}</a>`).join('')}</div>`;
   window.scrollTo(0, keep?y:0);
 }
-window.addEventListener('hashchange', ()=>{ editing=null; render(); });
+window.addEventListener('hashchange', ()=>{ editing=null; openItem=null; render(); });
 const go = h => { if(location.hash===h) render(); else location.hash=h; };
 
 /* ================= onboarding & planning ================= */
@@ -843,7 +851,7 @@ function planQuarter(D){
       <label class="f">Why does it matter?</label><input type="text" data-path="draft.goals.${i}.why" value="${esc(g.why)}"></div>`).join('');
   else if(D.step===1) body=head(2,'Plan it out','What tasks, milestones and resources does each goal need this quarter? Add a target week if you like. You’ll check them off as you go.')+
     D.goals.map((g,i)=>!g.title.trim()?'':`<div class="gslot"><div class="gh"><span class="num">${i+1}</span>${esc(g.title)}</div>
-      ${(g.milestones||[]).map((m,j)=>`<div class="item"><input type="text" data-path="draft.goals.${i}.milestones.${j}.text" value="${esc(m.text)}"><input type="text" style="width:80px;flex:none" data-path="draft.goals.${i}.milestones.${j}.week" value="${esc(m.week||'')}" placeholder="Week #" inputmode="numeric" aria-label="Target week"><button class="x" data-action="dm-del" data-i="${i}" data-j="${j}" aria-label="Remove">×</button></div>`).join('')}
+      ${(g.milestones||[]).map((m,j)=>`<div class="ms-edit"><textarea data-path="draft.goals.${i}.milestones.${j}.text" rows="1" aria-label="Milestone">${esc(m.text)}</textarea><div class="row" style="margin-top:6px"><label class="hint" style="margin:0">Target week</label><input type="text" style="width:70px" data-path="draft.goals.${i}.milestones.${j}.week" value="${esc(m.week||'')}" placeholder="#" inputmode="numeric" aria-label="Target week"><span class="spacer"></span><button class="link" style="color:var(--danger)" data-action="dm-del" data-i="${i}" data-j="${j}">Remove</button></div></div>`).join('')}
       <div class="addrow"><input type="text" id="dm-new-${i}" placeholder="Add a milestone or task" data-enter="dm-add" data-i="${i}"><button class="btn sm ghost" data-action="dm-add" data-i="${i}">Add</button></div>
       <label class="f">Resources & notes</label><textarea data-path="draft.goals.${i}.plan" placeholder="People, tools, budget, skills…">${esc(g.plan)}</textarea></div>`).join('');
   else if(D.step===2) body=head(3,'Your habits','Which daily actions will move you toward these goals? Set how many days a week you’re aiming for.')+
@@ -889,15 +897,18 @@ function vToday({k}){
 }
 
 /* ================= to-do ================= */
+let openItem=null; // id of the to-do / someday item whose actions are showing
 function todoRow(it, k){
-  return `<div class="item ${it.done?'done':''}"><input type="checkbox" data-action="todo-done" data-id="${it.id}" ${it.done?'checked':''} aria-label="Done"><input type="text" data-todo="${it.id}" value="${esc(it.text)}">
-    ${it.done?'':`<select class="qsel" data-todoq="${it.id}" aria-label="Priority">${Object.entries(QUADS).map(([q,l])=>`<option value="${q}" ${it.q===q?'selected':''}>${q||'—'}</option>`).join('')}</select>
-    <button class="link" data-action="todo-mit" data-id="${it.id}" data-k="${k}" title="Add to today’s top 3" aria-label="Add to today’s top 3">★</button>
-    <button class="link" data-action="todo-someday" data-id="${it.id}" title="Move to Someday" aria-label="Move to Someday">⇣</button>`}
-    <button class="x" data-action="todo-del" data-id="${it.id}" aria-label="Delete">×</button></div>`;
+  const open = openItem===it.id;
+  return `<div class="item todo ${it.done?'done':''} ${open?'open':''}"><input type="checkbox" data-action="todo-done" data-id="${it.id}" ${it.done?'checked':''} aria-label="Done">
+    <button class="item-txt" data-action="item-open" data-id="${it.id}" aria-expanded="${open}">${esc(it.text)||'<span class="empty">(empty)</span>'}</button>${it.q&&!open?`<span class="tag" title="${QUADS[it.q]}">${it.q}</span>`:''}</div>
+    ${open?`<div class="item-panel"><textarea data-todo="${it.id}" rows="2" aria-label="Edit to-do">${esc(it.text)}</textarea>
+      ${it.done?'':`<label class="f" style="margin-top:8px">Priority</label><select data-todoq="${it.id}" aria-label="Priority">${Object.entries(QUADS).map(([q,l])=>`<option value="${q}" ${(it.q||'')===q?'selected':''}>${q?q+' · '+l:l}</option>`).join('')}</select>`}
+      <div class="row" style="margin-top:10px">${it.done?'':`<button class="btn sm ghost" data-action="todo-mit" data-id="${it.id}" data-k="${k}">★ Today’s top 3</button><button class="btn sm ghost" data-action="todo-someday" data-id="${it.id}">⇣ Someday</button>`}<button class="btn sm ghost" data-action="todo-del" data-id="${it.id}" style="color:var(--danger)">Delete</button><span class="spacer"></span><button class="btn sm" data-action="item-open" data-id="${it.id}">Done</button></div></div>`:''}`;
 }
 function somedayBlock(){
-  return `${S.someday.map(s=>`<div class="item"><input type="text" data-someday="${s.id}" value="${esc(s.text)}"><button class="link" data-action="someday-go" data-id="${s.id}">→ To-do</button><button class="x" data-action="someday-del" data-id="${s.id}" aria-label="Delete">×</button></div>`).join('')||'<p class="empty">Nothing here yet.</p>'}
+  return `${S.someday.map(s=>{ const open=openItem===s.id; return `<div class="item todo ${open?'open':''}"><button class="item-txt" data-action="item-open" data-id="${s.id}" aria-expanded="${open}">${esc(s.text)}</button></div>
+    ${open?`<div class="item-panel"><textarea data-someday="${s.id}" rows="2" aria-label="Edit">${esc(s.text)}</textarea><div class="row" style="margin-top:10px"><button class="btn sm ghost" data-action="someday-go" data-id="${s.id}">→ Move to to-do</button><button class="btn sm ghost" data-action="someday-del" data-id="${s.id}" style="color:var(--danger)">Delete</button><span class="spacer"></span><button class="btn sm" data-action="item-open" data-id="${s.id}">Done</button></div></div>`:''}`; }).join('')||'<p class="empty">Nothing here yet.</p>'}
     <div class="addrow"><input type="text" id="someday-new" placeholder="Someday, maybe…" data-enter="someday-add"><button class="btn sm ghost" data-action="someday-add">Add</button></div>`;
 }
 function vTodo(){
@@ -905,9 +916,10 @@ function vTodo(){
   const groups=[['UI','Urgent & Important','Do it now'],['NI','Not urgent & Important','Schedule it'],['UU','Urgent & Unimportant','Delegate it'],['NU','Not urgent & Unimportant','Drop it'],['','Untagged','Give it a priority']];
   const top = d ? d.mits.filter(m=>m.text) : [];
   return `<h1>To-Do</h1><p class="sub">${open.length} open · your master list carries over from day to day</p>
-    <section class="card"><div class="addrow" style="margin-top:0"><input type="text" id="todo-new" placeholder="Add a to-do…" data-enter="todo-add"><select id="todo-q" aria-label="Priority">${Object.entries(QUADS).map(([q,l])=>`<option value="${q}">${q?q+' · '+l:l}</option>`).join('')}</select><button class="btn sm" data-action="todo-add">Add</button></div>
-    <p class="hint" style="margin:10px 0 0">★ adds an item to today’s top 3 · ⇣ moves it to Someday</p></section>
-    <section class="card"><div class="card-h"><span class="ic">${I.star}</span><h2>Today’s top 3</h2><a class="link" href="#/today">Today ›</a></div>${top.length?top.map(m=>`<div class="item ${m.done?'done':''}"><span class="txt">${esc(m.text)}</span></div>`).join(''):'<p class="empty">Nothing picked yet. Tap ★ on a to-do.</p>'}</section>
+    <section class="card"><input type="text" id="todo-new" placeholder="Add a to-do…" data-enter="todo-add">
+    <div class="addrow"><select id="todo-q" aria-label="Priority" style="flex:1;max-width:none">${Object.entries(QUADS).map(([q,l])=>`<option value="${q}">${q?q+' · '+l:l}</option>`).join('')}</select><button class="btn sm" data-action="todo-add">Add</button></div>
+    <p class="hint" style="margin:10px 0 0">Tap any to-do to edit it, set its priority, add it to today’s top 3, or move it to Someday</p></section>
+    <section class="card"><div class="card-h"><span class="ic">${I.star}</span><h2>Today’s top 3</h2><a class="link" href="#/today">Today ›</a></div>${top.length?top.map(m=>`<div class="item ${m.done?'done':''}"><span class="txt">${esc(m.text)}</span></div>`).join(''):'<p class="empty">Nothing picked yet. Tap a to-do, then ★ Today’s top 3.</p>'}</section>
     ${groups.map(([q,l,s])=>{ const items=open.filter(x=>(x.q||'')===q); if(!items.length) return ''; return `<div class="section-title">${q?q+' · ':''}${l}<span style="text-transform:none;letter-spacing:0;font-weight:500">${s}</span></div><section class="card">${items.map(it=>todoRow(it,k)).join('')}</section>`; }).join('') || '<section class="card"><p class="empty">Your list is clear. Nice.</p></section>'}
     ${done.length?`<section class="card"><details class="more" style="margin:0"><summary>Completed (${done.length})</summary><div>${done.map(it=>todoRow(it,k)).join('')}<div style="text-align:right;margin-top:6px"><button class="link" data-action="todo-clear">Clear completed</button></div></div></details></section>`:''}
     <div class="section-title">Someday / maybe</div>
@@ -944,7 +956,10 @@ function vGoals(){
   const qActive=q && q.yearId===y.id && !q.closed;
   const qGoals=qActive ? q.goals.map((g,i)=>{
     const pr=goalProg(g,q), yg=y.goals.find(x=>x.id===g.yearGoal);
-    const ms=(g.milestones||[]).map((m,j)=>`<div class="item ${m.done?'done':''}">${chk(`quarters.${qi}.goals.${i}.milestones.${j}.done`)}<input type="text" data-path="quarters.${qi}.goals.${i}.milestones.${j}.text" value="${esc(m.text)}">${m.week?`<span class="tag ${!m.done&&+m.week<=weekIdx(q,t)+1?'warn':''}">Wk ${esc(m.week)}</span>`:''}<button class="x" data-action="ms-del" data-i="${i}" data-j="${j}" aria-label="Remove">×</button></div>`).join('');
+    const ms=(g.milestones||[]).map((m,j)=>{ const oid='ms:'+g.id+':'+j, open=openItem===oid, late=!m.done&&m.week&&+m.week<=weekIdx(q,t)+1;
+      return `<div class="item todo ${m.done?'done':''} ${open?'open':''}">${chk(`quarters.${qi}.goals.${i}.milestones.${j}.done`)}<button class="item-txt" data-action="item-open" data-id="${oid}" aria-expanded="${open}">${esc(m.text)}</button>${m.week&&!open?`<span class="tag ${late?'warn':''}">Wk ${esc(m.week)}</span>`:''}</div>
+      ${open?`<div class="item-panel"><textarea data-path="quarters.${qi}.goals.${i}.milestones.${j}.text" rows="2" aria-label="Edit milestone">${esc(m.text)}</textarea>
+        <div class="row" style="margin-top:8px"><label class="hint" style="margin:0">Target week</label><input type="text" inputmode="numeric" style="width:70px" data-path="quarters.${qi}.goals.${i}.milestones.${j}.week" value="${esc(m.week||'')}" placeholder="#" aria-label="Target week"><span class="spacer"></span><button class="btn sm ghost" data-action="ms-del" data-i="${i}" data-j="${j}" style="color:var(--danger)">Delete</button><button class="btn sm" data-action="item-open" data-id="${oid}">Done</button></div></div>`:''}`; }).join('');
     return `<section class="card"><div class="goal">${ring(pr.pct,64,7)}<div class="body">
       ${yg?`<div class="supports">↳ ${esc(yg.title)}</div>`:''}
       <input type="text" class="plain" style="font-weight:700;font-size:16px" data-path="quarters.${qi}.goals.${i}.title" value="${esc(g.title)}" aria-label="Goal title">
@@ -952,7 +967,10 @@ function vGoals(){
       ${g.type==='number'?`<div class="row" style="margin-bottom:8px"><span class="hint" style="margin:0">Current</span><input type="text" inputmode="decimal" style="width:110px" data-path="quarters.${qi}.goals.${i}.current" value="${esc(g.current??'')}" data-rerender-blur></div>`:''}
       <div>${ms}</div>
       <div class="addrow"><input type="text" id="ms-new-${i}" placeholder="Add a milestone" data-enter="ms-add" data-i="${i}"><button class="btn sm ghost" data-action="ms-add" data-i="${i}">Add</button></div>
-      <details class="more"><summary>Why & plan</summary><div><input type="text" data-path="quarters.${qi}.goals.${i}.why" value="${esc(g.why)}" placeholder="Why it matters" style="margin-bottom:8px">${ta(`quarters.${qi}.goals.${i}.plan`,'Resources & notes')}</div></details>
+      <details class="more"><summary>Edit goal: tracking, why & plan</summary><div>
+        <div class="grid2" style="margin-bottom:8px"><div><label class="f" style="margin-top:0">Track progress by</label><select data-path="quarters.${qi}.goals.${i}.type" data-rerender>${Object.entries(GTYPES).map(([k,l])=>`<option value="${k}" ${g.type===k?'selected':''}>${l}</option>`).join('')}</select></div>
+        ${g.type!=='milestones'?`<div><label class="f" style="margin-top:0">Quarter target</label><input type="text" inputmode="decimal" data-path="quarters.${qi}.goals.${i}.target" value="${esc(g.target)}" data-rerender-blur></div>`:'<div></div>'}</div>
+        <input type="text" data-path="quarters.${qi}.goals.${i}.why" value="${esc(g.why)}" placeholder="Why it matters" style="margin-bottom:8px">${ta(`quarters.${qi}.goals.${i}.plan`,'Resources & notes')}</div></details>
     </div></div></section>`; }).join('') : `<section class="card"><p class="empty" style="margin-bottom:10px">No active quarter plan.</p>${banners(dueItems())}</section>`;
   return `<h1>Goals</h1><p class="sub">${yLabel(y)}</p>
   ${qActive?`<div class="section-title">${qName(q)} · ${fmtShort(q.start)} – ${fmtShort(qLast(q))}<span>${qState(q)==='active'?`Week ${weekIdx(q,t)+1} of ${qWeeks(q)}`:qState(q)==='future'?'Starts '+fmtShort(q.start):'Complete'}</span></div>`:'<div class="section-title">Quarter goals</div>'}
@@ -1268,6 +1286,7 @@ function act(a,b){
     }
     case 'year-close': { yearById(ds.y).closed=true; S.draft=null; save(true); go('#/plan/year'); toast('Year closed. Set your new year’s goals.'); return; }
     case 'todo-add': { const n=document.getElementById('todo-new'), q=document.getElementById('todo-q'); if(!n.value.trim()) return; S.todo.push({id:uid(),text:n.value.trim(),done:false,q:q.value}); save(); render(true); document.getElementById('todo-new')?.focus(); return; }
+    case 'item-open': openItem = openItem===ds.id ? null : ds.id; render(true); return;
     case 'todo-done': { const it=S.todo.find(x=>x.id===ds.id); if(it){ it.done=!it.done; save(); render(true); } return; }
     case 'wr-step': {
       const q=qById(ds.q), w=+ds.w, R=wrevE(q,w), secs=weekSections(q,w), cur=Math.max(0,Math.min(secs.length-1,R.step||0));
