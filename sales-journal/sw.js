@@ -1,5 +1,5 @@
 // Momentum service worker: opens offline and shows reminder notifications.
-const VERSION = '1.1.2';
+const VERSION = '1.1.3';
 const CACHE = 'momentum-' + VERSION;
 const SHELL = [
   './', './index.html', './manifest.webmanifest',

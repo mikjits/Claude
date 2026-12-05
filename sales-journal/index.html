@@ -33,11 +33,12 @@
 }
 *{box-sizing:border-box}
 html,body{margin:0}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;padding-bottom:calc(78px + env(safe-area-inset-bottom))}
 a{color:inherit}
 button{font:inherit;color:inherit;cursor:pointer}
 button:disabled{opacity:.4;cursor:default}
-input,textarea,select{font:inherit;color:var(--ink);background:var(--field);border:1px solid transparent;border-radius:10px;padding:9px 11px;width:100%}
+input,textarea,select{font:inherit;font-size:16px;color:var(--ink);background:var(--field);border:1px solid transparent;border-radius:10px;padding:9px 11px;width:100%}
 input:focus,textarea:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px;background:var(--card)}
 textarea{resize:vertical;min-height:80px;display:block}
 textarea.tall{min-height:160px}
@@ -262,7 +263,7 @@ label.f{display:block;font-size:13px;font-weight:600;color:var(--muted);margin:1
 .lockbar span{font-size:13.5px;color:var(--muted)}
 body.locked{padding-bottom:24px}
 body.locked .icon-btn[href]{display:none}
-.qsel{width:auto;padding:4px 6px;font-size:12px;border-radius:8px;flex:none}
+.qsel{width:auto;padding:4px 6px;font-size:16px;border-radius:8px;flex:none}
 @media (max-width:420px){.tab{font-size:10px}.tab svg{width:21px;height:21px}}
 .ci-chips{display:flex;gap:6px;flex-wrap:wrap}
 .ci-chip{border:0;background:var(--accent-2);color:var(--accent);font-weight:700;font-size:12.5px;border-radius:99px;padding:5px 11px}
@@ -284,6 +285,11 @@ body.locked .icon-btn[href]{display:none}
 .ms-edit{padding:8px 0;border-top:1px solid var(--line)}
 .ms-edit:first-of-type{border-top:0}
 .ms-edit textarea{min-height:44px}
+.fixday{display:grid;grid-template-columns:1fr 84px 104px;gap:8px;align-items:end;padding:6px 0;border-top:1px solid var(--line)}
+.fixday:first-of-type{border-top:0}
+.fixday>span{font-size:14px;font-weight:600;padding-bottom:10px}
+.fixday small{display:block;font-size:11px;color:var(--muted);font-weight:600}
+.fixday input{padding:7px 8px}
 #toast{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(10px);background:var(--ink);color:var(--card);padding:8px 16px;border-radius:99px;font-size:13.5px;font-weight:600;opacity:0;transition:.2s;pointer-events:none;z-index:50;max-width:calc(100% - 32px);text-align:center}
 #toast.show{opacity:.95;transform:translateX(-50%)}
 #toast.err{background:var(--danger);color:#fff}
@@ -329,7 +335,7 @@ const I = {
 /* ================= constants ================= */
 const AREAS = [['prof','Professional'],['mental','Mental Health'],['rel','Relationships'],['phys','Physical Health'],['fun','Fun & Adventure']];
 const CLEAR = [['Clear your desk','Documents, papers, notes & clutter'],['Clear your tech','Inbox zero in email, texts & social messages'],['Clear your to-do list','Everything completed, deleted, deferred, or delegated'],['Clear your head','Brain-dump everything on your mind to close open loops']];
-const CURRENT = [['Review the last 2–3 weeks','Anything that needs a follow-up?'],['Preview next week','What needs adding based on your commitments?'],['Review goals & milestones','What are the next actionable steps?'],['Build next week’s to-do list','Carry over anything still on you']];
+const CURRENT = [['Review the last 2–3 weeks','Anything that needs a follow-up?'],['Preview next week','What needs adding based on your commitments?'],['Review goals & milestones','What are the next actionable steps?']];
 const CREATIVE = [['Review your Someday list','Add to it, or promote something to action'],['Be creative & courageous','Is there a small step toward a big dream?'],['Reflect & plan','Look for patterns in your habits and ratings']];
 const QUADS = {'':'No priority tag','UI':'Urgent & Important','NI':'Not urgent & Important','UU':'Urgent & Unimportant','NU':'Not urgent & Unimportant'};
 const GTYPES = {milestones:'Milestones checklist', sales:'Sales $ (auto from daily log)', calls:'Calls (auto from daily log)', number:'Custom number (update manually)'};
@@ -339,7 +345,7 @@ const PROMPTS = ['One small thing you’re grateful for, now or in the past.','A
 
 /* ================= state ================= */
 const KEY = 'momentum.v2';
-const APP_VERSION = '1.1.2';
+const APP_VERSION = '1.1.3';
 function defaults(){ return {profile:{name:''}, settings:{reviewDay:5, reviewTime:'16:00', reminders:{on:false, daily:''}}, years:[], quarters:[], someday:[], todo:[], days:{}, reviews:{weeks:{}, months:{}}, draft:null}; }
 function load(){ try{ const r=localStorage.getItem(KEY); if(r){ const d=Object.assign(defaults(), JSON.parse(r)); d.settings=Object.assign(defaults().settings, d.settings||{}); return d; } }catch(e){} return defaults(); }
 let S = load();
@@ -734,6 +740,7 @@ function route(){
 }
 const main=document.getElementById('main');
 let locked=null;
+let blurT=null;
 let editing=null;
 function checkin(k,d,p){
   d.answered ||= {};
@@ -1015,11 +1022,11 @@ function weekSections(q,w){
   const R=wrevE(q,w);
   const all=(arr,key)=>()=>arr.every((_,i)=>R[key]?.[i]);
   return [
-    {key:'week', title:'Your week', icon:'insights', hint:'a quick look back'},
+    {key:'week', title:'Your week', icon:'insights', hint:'fix any day you missed'},
     {key:'clear', title:'Get clear', icon:'cloud', ok:all(CLEAR,'clear'), need:'Check off every step to move on'},
-    {key:'current', title:'Get current', icon:'list', ok:all(CURRENT,'current'), need:'Check off every step to move on'},
+    {key:'current', title:'Get current', icon:'list', ok:all(CURRENT,'current'), need:'Check off every step to move on', meta:'tick = on pace'},
     {key:'creative', title:'Get creative', icon:'star', ok:all(CREATIVE,'creative'), need:'Check off every step to move on'},
-    {key:'goals', title:'Goals & habits', icon:'goals', meta:'tick = on pace', hint:'check off milestones you hit'},
+    {key:'goals', title:'Habits this week', icon:'habits'},
     {key:'rate', title:'Rate your week', icon:'heart', ok:()=>AREAS.every(([a])=>R.ratings?.[a]), need:'Rate all 5 areas to move on'},
     {key:'wins', title:'Wins & lessons', icon:'pen', hint:'last step'},
   ];
@@ -1031,10 +1038,10 @@ function vWeekReview(q,w,lockedMode){
   const goals=q.goals.map((g,i)=>{ if(!g.title) return ''; const pr=goalProg(g,q); const open=(g.milestones||[]).map((m,j)=>({m,j})).filter(x=>!x.m.done);
     return `<div class="ybar"><div class="top-l">${esc(g.title)}<span>${pr.label}</span></div><div class="bar pace"><i style="width:${pr.pct*100}%"></i><b style="left:${(w+1)/qWeeks(q)*100}%"></b></div>
       ${g.type==='number'?`<div class="row" style="margin-top:6px"><span class="hint" style="margin:0">Update current</span><input type="text" inputmode="decimal" style="width:110px" data-path="quarters.${qi}.goals.${i}.current" value="${esc(g.current??'')}" data-rerender-blur></div>`:''}
-      ${open.slice(0,4).map(({m,j})=>`<label class="check" style="padding:6px 0 0;border:0">${chk(`quarters.${qi}.goals.${i}.milestones.${j}.done`)}<div><span style="color:var(--ink);font-size:14px">${esc(m.text)}</span>${m.week?` <span class="tag ${+m.week<=w+1?'warn':''}">Wk ${esc(m.week)}</span>`:''}</div></label>`).join('')}</div>`; }).join('');
+      ${open.map(({m,j})=>`<label class="check" style="padding:6px 0 0;border:0">${chk(`quarters.${qi}.goals.${i}.milestones.${j}.done`)}<div><span style="color:var(--ink);font-size:14px">${esc(m.text)}</span>${m.week?` <span class="tag ${+m.week<=w+1?'warn':''}">Wk ${esc(m.week)}</span>`:''}</div></label>`).join('')}</div>`; }).join('');
   const habits=q.habits.map(h=>{ const n=habitWeekCount(q,w,h.id); return `<div class="item"><span class="txt">${esc(h.name)}</span><span class="tag ${n>=h.perWeek?'ok':'warn'}">${n}/${h.perWeek}${n>=h.perWeek?' ✓':''}</span></div>`; }).join('');
   const rates=AREAS.map(([a,l])=>`<div class="rate-row"><div class="lbl">${l}</div><div class="rates">${[...Array(10)].map((_,i)=>`<button class="rate ${R.ratings?.[a]===i+1?'on':''}" data-action="rate" data-q="${q.id}" data-w="${w}" data-a="${a}" data-v="${i+1}">${i+1}</button>`).join('')}</div>${inp(`${p}.why.${a}`,'Why?')}</div>`).join('');
-  const creative = list(CREATIVE,'creative')+`<details class="more"><summary>Your Someday list (${S.someday.length})</summary><div>${somedayBlock()}</div></details><details class="more"><summary>Your to-do list (${S.todo.filter(x=>!x.done).length} open)</summary><div>${S.todo.filter(x=>!x.done).map(it=>todoRow(it,todayK())).join('')||'<p class="empty">Empty</p>'}<div class="addrow"><input type="text" id="todo-new" placeholder="Add to next week’s to-do list" data-enter="todo-add"><input type="hidden" id="todo-q" value=""><button class="btn sm ghost" data-action="todo-add">Add</button></div></div></details>`;
+  const creative = list(CREATIVE,'creative')+`<div class="section-title" style="margin:20px 0 8px">Your Someday list</div>${somedayBlock()}<details class="more"><summary>Your to-do list (${S.todo.filter(x=>!x.done).length} open)</summary><div>${S.todo.filter(x=>!x.done).map(it=>todoRow(it,todayK())).join('')||'<p class="empty">Empty</p>'}<div class="addrow"><input type="text" id="todo-new" placeholder="Add to next week’s to-do list" data-enter="todo-add"><input type="hidden" id="todo-q" value=""><button class="btn sm ghost" data-action="todo-add">Add</button></div></div></details>`;
   const head = `${lockedMode?'':'<a class="link" href="#/review">‹ Review</a>'}<h1>Week ${w+1} review</h1><p class="sub">${fmtShort(wStart(q,w))} – ${fmtShort(addDays(wStart(q,w),6))} ${R.done?'· <span class="tag ok">Complete</span>':''}</p>`;
   if(R.done){
     return `${head}
@@ -1050,8 +1057,22 @@ function vWeekReview(q,w,lockedMode){
   }
   const secs = weekSections(q,w);
   const step = Math.max(0, Math.min(secs.length-1, R.step||0)), sec = secs[step];
-  const bodies = {week:weekSummary(q,w), clear:list(CLEAR,'clear'), current:list(CURRENT,'current'), creative,
-    goals:`${goals||'<p class="empty">No goals.</p>'}<div class="section-title" style="margin:18px 0 6px">Habits this week</div>${habits||'<p class="empty">No habits.</p>'}`,
+  const sub = t => `<div class="section-title" style="margin:20px 0 8px">${t}</div>`;
+  const todoInline = `${S.todo.filter(x=>!x.done).map(it=>todoRow(it,todayK())).join('')||'<p class="empty">Your to-do list is empty.</p>'}
+    ${S.todo.some(x=>x.done)?`<div style="text-align:right;margin-top:6px"><button class="link" data-action="todo-clear">Clear ${S.todo.filter(x=>x.done).length} completed</button></div>`:''}
+    <input type="text" id="todo-new" placeholder="Add a to-do…" data-enter="todo-add" style="margin-top:10px"><input type="hidden" id="todo-q" value="">`;
+  const fixDays = [...Array(7)].map((_,i)=>{ const k=addDays(wStart(q,w),i); day(k); const dp=`days.${k}`;
+    return `<div class="fixday"><span>${parseK(k).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})}</span>
+      <label><small>Calls</small><input type="text" inputmode="numeric" data-path="${dp}.calls" data-num data-rerender-blur value="${val(dp+'.calls')}" aria-label="Calls"></label>
+      <label><small>Sales $</small><input type="text" inputmode="decimal" data-path="${dp}.sales" data-rerender-blur value="${val(dp+'.sales')}" placeholder="0" aria-label="Sales"></label></div>`; }).join('');
+  const lastWeeks = [w-1,w-2,w-3].filter(x=>x>=0).map(x=>{ const a=wStart(q,x), b=addDays(a,7), R2=wrev(q,x);
+    return `<div class="item" style="display:block"><b>Week ${x+1}</b> <span class="hint" style="margin:0">· ${fmtShort(a)} · ${callsIn(a,b)} calls · ${fmtMoney(salesIn(a,b))}</span>${R2?.wins?`<p class="hint" style="margin:4px 0 0">“${esc(R2.wins)}”</p>`:''}</div>`; }).join('');
+  const bodies = {
+    week: weekSummary(q,w) + sub('Fix a day') + `<p class="hint">Missed logging a day? Update its calls and sales here.</p>${fixDays}`,
+    clear: list(CLEAR,'clear') + sub('Your to-do list') + todoInline,
+    current: list(CURRENT,'current') + (lastWeeks?sub('The last few weeks')+lastWeeks:'') + sub('Goals & milestones') + (goals||'<p class="empty">No goals.</p>'),
+    creative,
+    goals: habits||'<p class="empty">No habits.</p>',
     rate:rates, wins:ta(`${p}.wins`,'What went well? What did you learn? What will you do differently next week?','tall')};
   const ok = sec.ok ? sec.ok() : true;
   const doneChips = secs.slice(0,step).map((x,i)=>`<button class="ci-chip" data-action="wr-goto" data-q="${q.id}" data-w="${w}" data-i="${i}">✓ ${x.title}</button>`).join('');
@@ -1216,7 +1237,9 @@ main.addEventListener('change', e=>{
     if(t.dataset.rerender!==undefined) render(true); return;
   }
   if(t.dataset.todoq){ const it=S.todo.find(x=>x.id===t.dataset.todoq); if(it){ it.q=t.value; save(); render(true); } return; }
-  if(t.dataset.path && (t.dataset.rerender!==undefined || t.dataset.rerenderBlur!==undefined)) render(true);
+  if(t.dataset.path && t.dataset.rerender!==undefined) render(true);
+  // after leaving a number box, refresh totals only once focus isn't in another text box (so the next box keeps the cursor)
+  else if(t.dataset.path && t.dataset.rerenderBlur!==undefined){ clearTimeout(blurT); blurT=setTimeout(()=>{ if(!isTyping()) render(true); }, 150); }
 });
 main.addEventListener('keydown', e=>{ if(e.key==='Enter' && e.target.dataset.enter){ e.preventDefault(); act(e.target.dataset.enter,e.target); } });
 document.addEventListener('click', e=>{ const b=e.target.closest('[data-action]'); if(b && b.type!=='checkbox') act(b.dataset.action,b); });
